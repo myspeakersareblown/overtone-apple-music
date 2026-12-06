@@ -1,0 +1,58 @@
+/* ==========================================================================
+   Rosé Pine
+   --------------------------------------------------------------------------
+   All natural pine, faux fur and a bit of soho vibes. Pages on base, the
+   sidebar, lyrics pane and player bar on surface, pills on overlay with
+   highlight-med edges. Iris icons, rose selection, foam player buttons.
+   Colors: the main Rosé Pine palette (rosepinetheme.com/palette).
+   ========================================================================== */
+
+@title:   Rosé Pine;
+@desc:    Muted pine, rose and iris;
+@preview: #FF191724 #FF26233A #FFEBBCBA;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      #FF191724;   /* base */
+@pane:    #FF1F1D2E;   /* surface */
+@bar:     #FF1F1D2E;   /* surface */
+@card:    #FF26233A;   /* overlay */
+@text:    #FFE0DEF4;   /* text */
+@subtext: #FF908CAA;   /* subtle */
+@icon:    #FFC4A7E7;   /* iris */
+@accent:  #FFEBBCBA;   /* rose */
+@edge:    #FF403D52;   /* highlight med */
+@heading: #FFE0DEF4;   /* text */
+@alt:     #FF9CCFD8;   /* foam: right-side player buttons */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @alt; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

@@ -1,0 +1,56 @@
+/* ==========================================================================
+   Aurora
+   --------------------------------------------------------------------------
+   Northern-lights gradients: pages drift from indigo night into deep teal,
+   the sidebar and player bar run violet into teal, and mint highlights mark
+   the app name, selection and hairlines. Secondary text is a soft lilac.
+   ========================================================================== */
+
+@title:   Aurora;
+@desc:    Northern-lights gradients;
+@preview: #FF1B1033 #FF0C2A2E #FF6CF5C2;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      linear(135, #FF0D0B1E, #FF0A1A1F);  /* window and page background */
+@pane:    linear(200, #FF1B1033, #FF0C2A2E);  /* sidebar, lyrics/queue pane */
+@bar:     linear(90, #FF1E1238, #FF0E2B33);   /* top player bar */
+@card:    linear(90, #FF2A1C4A, #FF123A40);   /* now-playing display, search box */
+@text:    #FFF2F0FF;                          /* primary text */
+@subtext: #FFA99FD0;                          /* secondary text */
+@icon:    #FFB49CFF;                          /* sidebar icons, Themes row icon */
+@accent:  #FF6CF5C2;                          /* selection bar, app name */
+@edge:    #406CF5C2;                          /* hairlines and borders */
+@heading: #FFFFFFFF;                          /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @accent; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

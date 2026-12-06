@@ -1,0 +1,68 @@
+/* ==========================================================================
+   Liquid Glass
+   --------------------------------------------------------------------------
+   Liquid glass in the style of Ampify's Glass theme. The window itself is
+   see-through, so your desktop shows around and between the panes; the
+   sidebar, the pages, the lyrics pane and a capsule for the player bar float as
+   glass panes, tinted by the colours of the song that is playing, each with a rim of light: bright at the top-left
+   corner, gone along the middle, back at the bottom-right.
+   ========================================================================== */
+
+@title:   Liquid Glass;
+@desc:    Frosted see-through glass over your desktop;
+@preview: #8098C8F0 #40FFFFFF #FF9BE7FF;
+
+/* ---- palette ---- */
+@desktop: linear(135, #FF3A7BD5, #FF8E5CF7, #FFF76B8A, #FFFFC371);   /* preview only: stands in for the artwork */
+@bg:      #FF0B0D12;   /* preview only */
+@pane:    #73141822;   /* preview only */
+@bar:     #73141822;   /* preview only */
+@card:    #1FFFFFFF;
+@glass:   acrylic(artwork, 0.72, 0.3);   /* every pane */
+@backdrop: clear;   /* no window material: the desktop shows between the panes */
+@rim:     linear(135, #B3FFFFFF, #4DFFFFFF, #12FFFFFF, #08FFFFFF, #1FFFFFFF, #73FFFFFF);
+@text:    #FFF2F6FF;
+@subtext: #FFA8B6D6;
+@icon:    #F2FFFFFF;
+@accent:  #FF4FD1FF;
+@heading: #FFFFFFFF;
+
+/* ---- text ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; FontFamily: Segoe UI Variable Display; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+TextBlock#AppName           { Foreground: @heading; FontFamily: Segoe UI Variable Display; FontSize: 18; FontWeight: SemiBold; }
+
+/* ---- the window: nothing behind the panes, so the desktop shows through ---- */
+ContentPresenter#ClientAreaPresenter         { Background: transparent; }
+Grid#PageRoot                                { Background: transparent; }
+NavigationView#NavView > Grid#RootGrid       { Background: transparent; }
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+ContentPage                                  { Background: transparent; }
+Frame#ContentFrame                           { Background: transparent; }
+Grid#OvertonePage                            { Background: transparent; }
+AMP.UI.Controls.BackDrop                     { Opacity: 0; }
+
+/* ---- panes: floating frosted glass with a rim of light ---- */
+SplitView#RootSplitView                        { PaneBackground: transparent; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 14,14,7,14; Width: 269; HorizontalAlignment: Left; }
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: transparent; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 7,78,14,14; }
+SplitView#ContentSplitView                        { PaneBackground: transparent; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 7,78,14,14; Width: 339; HorizontalAlignment: Right; }
+
+/* ---- sidebar ---- */
+/* the back arrow sat across the panel's corner: tuck it inside, level with the header */
+Button#NavigationViewBackButton  { Margin: 22,16,0,0; }
+#MainSidebar FontIcon                 { Foreground: @icon; }
+Rectangle#SelectionIndicator          { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement { Background: #1AFFFFFF; BorderBrush: #33FFFFFF; BorderThickness: 1; CornerRadius: 12; }
+
+/* ---- player bar: a glass capsule; the song sits on it with no box of its own ---- */
+Grid#TransportBar     { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 40; Margin: 7,10,150,0; }
+NowPlayingControl#LCD { Background: transparent; BorderThickness: 0; }
+Grid#LCD              { Background: transparent; }
+#TransportControl AppBarButton, #TransportControl ToggleButton,
+#NowPlayingToggleButtons ToggleButton, #NowPlayingToggleButtons Button { CornerRadius: 20; }
+#TransportControl AppBarButton > Grid#Root { CornerRadius: 20; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }

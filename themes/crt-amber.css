@@ -1,0 +1,61 @@
+/* ==========================================================================
+   CRT Amber
+   --------------------------------------------------------------------------
+   An amber phosphor terminal. Pages are near-black with a warm glow in
+   the middle of the screen, fading toward the edges like a curved CRT.
+   Everything is drawn in shades of one amber: bright for text and
+   selection, dim for secondary text. Titles, subtitles and the app name
+   use Consolas.
+   ========================================================================== */
+
+@title:   CRT Amber;
+@desc:    Amber monochrome terminal;
+@preview: #FF120B00 #FF1E1200 #FFFFB000;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      radial(#FF1A1000, #FF070400);  /* window and page background: screen glow */
+@pane:    #FF0A0600;                     /* sidebar, lyrics/queue pane */
+@bar:     #FF140C00;                     /* top player bar */
+@card:    #FF1E1200;                     /* now-playing display, search box */
+@text:    #FFFFB000;                     /* primary text */
+@subtext: #FFAD7400;                     /* secondary text */
+@icon:    #FFFFB000;                     /* sidebar icons, Themes row icon */
+@accent:  #FFFFC233;                     /* selection bar, app name */
+@edge:    #4DFFB000;                     /* hairlines and borders */
+@heading: #FFFFD27A;                     /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* typeface on named text only, so icon glyphs keep their icon font */
+TextBlock#TitleTextBlock, TextBlock#SubtitleTextBlock, TextBlock#AppName { FontFamily: Consolas; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 4; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 4; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

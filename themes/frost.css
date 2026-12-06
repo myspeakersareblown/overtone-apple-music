@@ -1,0 +1,74 @@
+/* ==========================================================================
+   Frost
+   --------------------------------------------------------------------------
+   Light frosted glass with dark ink. Desktop acrylic behind the window, all
+   of Apple Music's opaque painters cleared, then pale icy-white layers: a
+   60% frost over the whole window, a little more behind the pages, slightly
+   brighter sidebar and player bar, and near-white pills with a white top
+   rim. Text and icons are deep slate, selection is frost blue.
+   The frost is fairly dense on purpose: in dark mode the acrylic underneath
+   is dark, and thinner layers turn gray instead of pale.
+   Apple Music draws its icons and search text white for its dark look, so
+   this theme also inks every icon, the search text and popup menus.
+   ========================================================================== */
+
+@title:    Frost;
+@desc:     Pale frosted glass with dark ink;
+@preview:  #D9EEF3F9 #F2FFFFFF #FF2F7BF5;
+@backdrop: acrylic;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@desktop:  linear(135, #FF89C4F4, #FFC3B5F5, #FFF7C6D9, #FFFDE8C4);  /* fake wallpaper, preview only */
+@bg:       #99E9EFF7;                                /* whole-window frost over the blurred desktop */
+@pane:     linear(165, #73FFFFFF, #4DF4F7FB);        /* sidebar frost */
+@bar:      linear(180, #80FFFFFF, #59F6F8FC);        /* player bar frost */
+@card:     linear(180, #F2FFFFFF, #D9F9FAFD);        /* pills: now-playing display, search box */
+@text:     #FF1B2433;                                /* primary text: deep slate */
+@subtext:  #FF4A5568;                                /* secondary text */
+@icon:     #FF34548A;                                /* sidebar icons, Themes row icon */
+@accent:   #FF2F7BF5;                                /* selection bar, app name */
+@edge:     linear(180, #FFFFFFFF, #401B2433);        /* white top rim fading to a slate line */
+@heading:  #FF0F1724;                                /* page and card titles */
+@hairline: #291B2433;                                /* pane separators */
+@veil:     linear(180, #66F7F9FC, #80F2F5FA);        /* extra frost behind page text */
+@float:    acrylic(#FFF2F5FA, 0.8, 0.9, #F7F2F5FA);  /* lyrics/queue pane: in-app blur over the page */
+@popup:    #F7F7F9FC;                                /* menus and tooltips */
+
+/* ---- text and icons (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+RichTextBlock               { Foreground: @text; }
+FontIcon, SymbolIcon        { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages: everything clear except @bg (window) and @veil (pages) ---- */
+ContentPresenter#ClientAreaPresenter { Background: transparent; }
+Grid#PageRoot { Background: @bg; }
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @veil; }
+ContentPage        { Background: transparent; }
+Frame#ContentFrame { Background: transparent; }
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: transparent; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: transparent; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#AutoSuggestArea TextBox                       { Foreground: @text; }
+#AutoSuggestArea FontIcon, #AutoSuggestArea SymbolIcon { Foreground: @subtext; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side, overlays the page, so it blurs it) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @float; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @float; BorderBrush: @hairline; BorderThickness: 1,0,0,0; }
+
+/* ---- popups (Apple Music's menus are dark; the ink above would vanish on them) ---- */
+MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @popup; BorderBrush: @hairline; }

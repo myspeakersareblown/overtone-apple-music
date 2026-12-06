@@ -1,0 +1,4 @@
+LIBRARY overtone_core
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -1,0 +1,56 @@
+/* ==========================================================================
+   Lavender
+   --------------------------------------------------------------------------
+   Lavender fields after sunset. Muted plum-gray surfaces, a soft lilac
+   accent on the app name, selection and hairlines, and dusky violet-gray
+   secondary text.
+   ========================================================================== */
+
+@title:   Lavender;
+@desc:    Dusky purple;
+@preview: #FF1C1826 #FF2D2640 #FFB794F6;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      #FF1C1826;  /* window and page background */
+@pane:    #FF17141F;  /* sidebar, lyrics/queue pane */
+@bar:     #FF221D2E;  /* top player bar */
+@card:    #FF2D2640;  /* now-playing display, search box */
+@text:    #FFEDE8F7;  /* primary text */
+@subtext: #FFAFA3C8;  /* secondary text */
+@icon:    #FFC6ADF2;  /* sidebar icons, Themes row icon */
+@accent:  #FFB794F6;  /* selection bar, app name */
+@edge:    #40B794F6;  /* hairlines and borders */
+@heading: #FFF7F2FF;  /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

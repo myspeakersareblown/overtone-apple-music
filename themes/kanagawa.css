@@ -1,0 +1,58 @@
+/* ==========================================================================
+   Kanagawa
+   --------------------------------------------------------------------------
+   Kanagawa wave, after Hokusai's Great Wave: sumiInk3 pages, sumiInk0
+   sidebar and panes, sumiInk4 player bar and sumiInk5 pills, fujiWhite
+   text and waveBlue2 borders. crystalBlue marks the selection and app
+   name, oniViolet the icons.
+   Palette: kanagawa.nvim by rebelot (github.com/rebelot/kanagawa.nvim).
+   ========================================================================== */
+
+@title:   Kanagawa;
+@desc:    Kanagawa wave;
+@preview: #FF1F1F28 #FF363646 #FF7E9CD8;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      #FF1F1F28;  /* window and page background */
+@pane:    #FF16161D;  /* sidebar, lyrics/queue pane */
+@bar:     #FF2A2A37;  /* top player bar */
+@card:    #FF363646;  /* now-playing display, search box */
+@text:    #FFDCD7BA;  /* primary text */
+@subtext: #FF938AA9;  /* secondary text */
+@icon:    #FF957FB8;  /* sidebar icons, Themes row icon */
+@accent:  #FF7E9CD8;  /* selection bar, app name */
+@edge:    #FF2D4F67;  /* hairlines and borders */
+@heading: #FFF2ECBC;  /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

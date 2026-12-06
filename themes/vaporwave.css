@@ -1,0 +1,57 @@
+/* ==========================================================================
+   Vaporwave
+   --------------------------------------------------------------------------
+   Mall-at-dusk vaporwave. Every surface is a soft gradient from plum
+   through pink-violet into teal, like a sunset reflected in a lobby
+   fountain. Pastel pink marks the app name and selection, pastel teal the
+   icons, and borders shimmer pink to teal.
+   ========================================================================== */
+
+@title:   Vaporwave;
+@desc:    Pastel pink and teal haze;
+@preview: #FF2A1E3D #FF5A3470 #FFFF9AD5;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      linear(160, #FF2A1E3D, #FF1E3540);  /* window and page background */
+@pane:    linear(180, #FF40264F, #FF1D4650);  /* sidebar, lyrics/queue pane */
+@bar:     linear(90, #FF4A2A5E, #FF1F5560);   /* top player bar */
+@card:    linear(90, #FF5A3470, #FF236670);   /* now-playing display, search box */
+@text:    #FFFFF0FA;                          /* primary text */
+@subtext: #FFE3BCE8;                          /* secondary text */
+@icon:    #FF8FF5E8;                          /* sidebar icons, Themes row icon */
+@accent:  #FFFF9AD5;                          /* selection bar, app name */
+@edge:    linear(90, #73FF9AD5, #738FF5E8);   /* hairlines and borders */
+@heading: #FFFFFFFF;                          /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

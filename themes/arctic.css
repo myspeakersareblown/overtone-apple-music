@@ -1,0 +1,56 @@
+/* ==========================================================================
+   Arctic
+   --------------------------------------------------------------------------
+   Polar night. Deep ice-blue surfaces, white text, frost-blue secondary
+   text, and a glacial cyan accent on the app name, selection and
+   hairlines.
+   ========================================================================== */
+
+@title:   Arctic;
+@desc:    Icy dark blue and white;
+@preview: #FF0B1520 #FF15253A #FF7FD4FF;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      linear(180, #FF0E1B29, #FF0A131D);  /* window and page background */
+@pane:    #FF09111A;                          /* sidebar, lyrics/queue pane */
+@bar:     #FF0E1A27;                          /* top player bar */
+@card:    #FF15253A;                          /* now-playing display, search box */
+@text:    #FFEAF4FB;                          /* primary text */
+@subtext: #FF9DB7CC;                          /* secondary text */
+@icon:    #FFB8E2FF;                          /* sidebar icons, Themes row icon */
+@accent:  #FF7FD4FF;                          /* selection bar, app name */
+@edge:    #407FD4FF;                          /* hairlines and borders */
+@heading: #FFFFFFFF;                          /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

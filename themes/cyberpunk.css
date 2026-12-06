@@ -1,0 +1,60 @@
+/* ==========================================================================
+   Cyberpunk
+   --------------------------------------------------------------------------
+   Night-city signage. Near-black graphite surfaces, sharp 2px corners,
+   and electric yellow for the app name, selection, page titles and
+   borders, with a cyan jolt on the icons. Titles, subtitles and the app
+   name switch to Bahnschrift, the DIN-style face that ships with Windows.
+   ========================================================================== */
+
+@title:   Cyberpunk;
+@desc:    Neon yellow on near-black;
+@preview: #FF0B0B0D #FF17181C #FFFCEE0A;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      #FF0B0B0D;                         /* window and page background */
+@pane:    #FF0F1012;                         /* sidebar, lyrics/queue pane */
+@bar:     #FF131418;                         /* top player bar */
+@card:    linear(90, #FF1D1C10, #FF17181C);  /* now-playing display, search box */
+@text:    #FFF2F2E6;                         /* primary text */
+@subtext: #FFA3A394;                         /* secondary text */
+@icon:    #FF00F0FF;                         /* sidebar icons, Themes row icon */
+@accent:  #FFFCEE0A;                         /* selection bar, app name */
+@edge:    #73FCEE0A;                         /* hairlines and borders */
+@heading: #FFFCEE0A;                         /* page and card titles: neon yellow */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* typeface on named text only, so icon glyphs keep their icon font */
+TextBlock#TitleTextBlock, TextBlock#SubtitleTextBlock, TextBlock#AppName { FontFamily: Bahnschrift; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 2; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 2; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

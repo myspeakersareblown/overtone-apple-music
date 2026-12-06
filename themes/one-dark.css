@@ -1,0 +1,58 @@
+/* ==========================================================================
+   One Dark
+   --------------------------------------------------------------------------
+   Atom's One Dark: editor gray pages, the darker panel gray for the
+   sidebar, panes and player bar, and One Dark's near-black borders. Blue
+   marks the app name and selection, purple the icons.
+   Palette: One Dark, the default dark UI and syntax theme of the Atom
+   editor (github.com/atom/atom).
+   ========================================================================== */
+
+@title:   One Dark;
+@desc:    Atom's One Dark;
+@preview: #FF282C34 #FF2C313A #FF61AFEF;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      #FF282C34;  /* window and page background */
+@pane:    #FF21252B;  /* sidebar, lyrics/queue pane */
+@bar:     #FF21252B;  /* top player bar */
+@card:    #FF2C313A;  /* now-playing display, search box */
+@text:    #FFABB2BF;  /* primary text */
+@subtext: #FF7F848E;  /* secondary text */
+@icon:    #FFC678DD;  /* sidebar icons, Themes row icon */
+@accent:  #FF61AFEF;  /* selection bar, app name */
+@edge:    #FF181A1F;  /* hairlines and borders */
+@heading: #FFD7DAE0;  /* page and card titles */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }

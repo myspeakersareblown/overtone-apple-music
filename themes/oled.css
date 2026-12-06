@@ -1,0 +1,57 @@
+/* ==========================================================================
+   OLED Black
+   --------------------------------------------------------------------------
+   True black everywhere (pixels off on OLED screens), white type and Apple
+   Music red. Only the now-playing display and search box lift off black, and
+   faint white hairlines mark the pane edges.
+   ========================================================================== */
+
+@title:   OLED Black;
+@desc:    True black with Apple Music red;
+@preview: #FF000000 #FF0E0E0E #FFFA2D48;
+
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:       #FF000000;   /* window and page background */
+@pane:     #FF000000;   /* sidebar, lyrics/queue pane */
+@bar:      #FF000000;   /* top player bar */
+@card:     #FF0E0E0E;   /* now-playing display, search box */
+@text:     #FFFFFFFF;   /* primary text */
+@subtext:  #FF8E8E93;   /* secondary text */
+@icon:     #FFFFFFFF;   /* sidebar icons, Themes row icon */
+@accent:   #FFFA2D48;   /* selection bar, app name */
+@edge:     #26FFFFFF;   /* borders on the display and search box */
+@heading:  #FFFFFFFF;   /* page and card titles */
+@hairline: #1AFFFFFF;   /* pane separators */
+
+/* ---- text (first, so the named rules below win) ---- */
+TextBlock                   { Foreground: @text; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
+TextBlock#SubtitleTextBlock { Foreground: @subtext; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
+Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
+Grid#OvertonePage  { Background: @bg; }
+
+/* ---- sidebar ---- */
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+
+/* ---- player bar ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 0,0,0,1; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#TransportControl FontIcon        { Foreground: @text; }
+#NowPlayingToggleButtons FontIcon { Foreground: @accent; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 1,0,0,0; }
