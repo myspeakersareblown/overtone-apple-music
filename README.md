@@ -12,27 +12,51 @@
 
 Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick a theme from the new
 **Themes** row in Apple Music's sidebar and the whole app changes instantly; nothing is installed, patched
-or left running in the background, and one command puts Apple Music back exactly as it was.
+or left running in the background, and one click puts Apple Music back exactly as it was.
 
 > Not affiliated with or endorsed by Apple. Apple Music updates can break it; use at your own risk.
 
-## Features
+## What Overtone offers
 
-- **37 themes, switched live**: liquid glass, palette themes (Catppuccin, Nord, Dracula, Gruvbox, Tokyo Night,
-  Rosé Pine, Solarized, Kanagawa...) and originals (Synthwave, Matrix, CRT Amber, OLED Black...).
-- **See-through liquid glass**: the window itself turns transparent and the sidebar, the page and a capsule
-  player bar float over your desktop as tinted glass panes with a rim of light. Liquid Glass takes its tint
-  from the album cover that is playing; Rose, Aqua and Smoked Glass add a haze of their own colour.
-- **A Themes page inside Apple Music**: a sidebar row with its own icon, opening a page of theme cards with
-  live previews.
-- **Smart Shuffle** (experimental): a sparkle button next to shuffle mixes one of Apple Music's own Autoplay
-  recommendations into your queue after every three songs, like Spotify's Smart Shuffle. Turning it off
-  removes them again.
-- **Sleep timer** and **playback speed**, in the Playback section of the Themes page.
-- **Themes are plain text**: a small CSS-like language over Apple Music's real UI elements, reloaded the
-  moment you save the file.
-- **Clean by design**: no startup entry, no background process, no changes to Apple Music's files. Detaching
-  removes every value Overtone set, its sidebar row, its buttons and its window effects.
+### A new look for Apple Music
+- **37 themes** that switch instantly, with no restart: palette favourites (Catppuccin Mocha, Nord, Dracula,
+  Gruvbox, Tokyo Night, Rosé Pine, Solarized, Kanagawa, One Dark...), originals (Synthwave, Cyberpunk,
+  Vaporwave, Matrix, CRT Amber, OLED Black, Gold...) and a High Contrast theme for readability.
+- **Every part of the app is themed**: sidebar, pages, song lists, the player bar, buttons, text, the
+  selection bar and the search box.
+
+### See-through liquid glass
+- **Liquid Glass** turns the window itself transparent. The sidebar, the page and a capsule-shaped player
+  bar float over your desktop as frosted glass panes with a soft rim of light, tinted by the album cover that
+  is playing and changing with every song.
+- **Rose, Aqua and Smoked Glass** do the same with their own colour, plus a light haze of it over the desktop.
+- Glass stays see-through even when Apple Music isn't the active window.
+
+### Built into Apple Music
+- A **Themes** row in Apple Music's sidebar, with its own icon, sits right under Home and New and looks
+  like it was always there.
+- It opens a **Themes page** inside the app: a card for every theme with a live preview, plus playback
+  options and a button to turn Overtone off.
+
+### Playback extras
+- **Smart Shuffle** (experimental): a sparkle button next to shuffle, like Spotify's. It shuffles what's
+  coming up and mixes one of Apple Music's own Autoplay recommendations into your queue after every three
+  songs, marked with a dot. Turning it off removes them again and puts your shuffle setting back.
+- **Sleep timer**: pause the music after 15, 30, 45, 60 or 120 minutes.
+- **Playback speed**: 0.75x, 1x, 1.25x or 1.5x.
+
+### Make it yours
+- Themes are plain text files in a small CSS-like language (see [Writing a theme](#writing-a-theme)). Save
+  the file and Apple Music updates the moment you do.
+- Colours, gradients, frosted glass, the album cover as a background, rounded corners, spacing and fonts
+  are all available.
+
+### Safe and clean
+- No installer, no startup entry, nothing running in the background.
+- Apple Music's own files are never touched; Overtone only changes the app while it's open.
+- **Turn off Overtone** (or closing Apple Music) puts back every colour, the sidebar, the buttons, the
+  window effects, the queue and the playback speed exactly as they were.
+- Works without patching memory, so most Apple Music updates don't break it.
 
 ## Install
 
