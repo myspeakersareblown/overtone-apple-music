@@ -92,23 +92,6 @@ sequenceDiagram
     Core->>AM: detach: clear every value, remove its UI, restore the window
 ```
 
-1. **Attach.** `overtone.exe` finds Apple Music, waits for its WinUI runtime, and calls
-   `InitializeXamlDiagnosticsEx` from Apple Music's own copy of the Windows App SDK. Windows loads
-   `overtone_core.dll` into Apple Music and hands it the diagnostics interfaces. No memory patching, no hooks.
-2. **Watch the UI.** The core receives a callback for every element Apple Music creates or removes
-   (`IVisualTreeServiceCallback2`), with its type, name and parent, so it always knows the live UI tree.
-3. **Apply the theme.** Theme rules are matched against each element's type, `x:Name` and ancestors, like
-   CSS selectors. Matching properties are set through `IVisualTreeService3::SetProperty`: simple values
-   are created by XAML itself, richer ones (gradients, acrylic, album-art brushes) are real WinUI objects
-   built by the core on Apple Music's UI thread. Because elements are matched by name and type rather
-   than by memory address, themes survive most Apple Music updates.
-4. **Add features.** Running inside the app, the core can use WinUI directly (the Themes row and page, the
-   Smart Shuffle button, window backdrops) and Apple Music's own WinRT player API for playback features.
-5. **Stay in sync.** A file watcher reloads the theme the moment its file changes.
-6. **Detach cleanly.** The core clears every property it set, removes everything it added, restores the
-   window backdrop, turns Smart Shuffle off (removing its songs) and resets the playback speed. Closing
-   Apple Music unloads it entirely.
-
 ## Themes
 
 | | | | |
