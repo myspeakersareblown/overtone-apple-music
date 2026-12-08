@@ -172,6 +172,23 @@ void AddSong(std::vector<ot::library::Song>& out, uint64_t pid, const uint8_t* p
     if (!song.title.empty()) out.push_back(std::move(song));
 }
 
+// Maps a reply buffer ({bufferName, bufferSize}) and hands its bytes to `use`.
+template <typename F>
+void WithBuffer(CoreFoundation::Ref item, F&& use) {
+    const auto& cf = CF();
+    const std::wstring name = cf.Text(cf.Field(item, "bufferName"));
+    const int64_t size = cf.Int(item, "bufferSize");
+    if (name.empty() || size <= 0) return;
+    HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
+    if (auto view = map ? static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)) : nullptr) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        VirtualQuery(view, &mbi, sizeof mbi);
+        use(view, std::min<size_t>(static_cast<size_t>(size), mbi.RegionSize));
+        UnmapViewOfFile(view);
+    }
+    if (map) CloseHandle(map);
+}
+
 // ---------------------------------------------------------------- Apple Music's library connection
 
 const GUID kIAMPLibrary = winrt::guid_of<winrt::AMP::Core::IAMPLibrary>();
@@ -323,6 +340,7 @@ void FetchSongs(std::function<void(std::vector<Song>)> done, int64_t propsSettin
     try {
         library.MediaAppExecFetchRequestAsync(hex).Completed([done, agile, dbid, fid](auto const& op, winrt::Windows::Foundation::AsyncStatus status) {
             std::vector<Song> songs;
+            std::vector<uint64_t> ids;
             try {
                 const auto& cf = CF();
                 const winrt::hstring reply = status == winrt::Windows::Foundation::AsyncStatus::Completed ? op.GetResults() : winrt::hstring();
@@ -341,23 +359,30 @@ void FetchSongs(std::function<void(std::vector<Song>)> done, int64_t propsSettin
                                 AddSong(songs, static_cast<uint64_t>(cf.Int(item, "pid")), cf.DataBytes(data), static_cast<size_t>(cf.DataLength(data)));
                             continue;
                         }
-                        const std::wstring name = cf.Text(cf.Field(item, "bufferName"));
-                        const int64_t size = cf.Int(item, "bufferSize");
-                        if (name.empty() || size <= 0) continue;
-                        HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
-                        auto view = map ? static_cast<const uint8_t*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0)) : nullptr;
-                        if (view) {
-                            MEMORY_BASIC_INFORMATION mbi{};
-                            VirtualQuery(view, &mbi, sizeof mbi);
-                            ForEachRecord(view, std::min<size_t>(static_cast<size_t>(size), mbi.RegionSize),
-                                          [&](uint16_t kind, uint64_t pid, const uint8_t* p, size_t length) {
-                                              if (kind == kItemKindSong) AddSong(songs, pid, p, length);
-                                          });
-                            UnmapViewOfFile(view);
-                        }
-                        if (map) CloseHandle(map);
+                        WithBuffer(item, [&](const uint8_t* view, size_t length) {
+                            ForEachRecord(view, length, [&](uint16_t kind, uint64_t pid, const uint8_t* p, size_t n) {
+                                if (kind == kItemKindSong) AddSong(songs, pid, p, n);
+                            });
+                        });
                     }
+                    // id records: 40 bytes each, starting with the library's database id and then the song's pid
+                    auto results = cf.ArrayField(cf.ArrayAt(sections, i), "resultsArray");
+                    for (int64_t j = 0, m = results ? cf.ArrayCount(results) : 0; j < m; ++j)
+                        WithBuffer(cf.ArrayAt(results, j), [&](const uint8_t* view, size_t length) {
+                            for (size_t at = 0; at + 40 <= length; at += 40) {
+                                uint64_t recordDb = 0, pid = 0;
+                                memcpy(&recordDb, view + at, 8);
+                                memcpy(&pid, view + at + 8, 8);
+                                if (recordDb == dbid && pid) ids.push_back(pid);
+                            }
+                        });
                 }
+                const size_t detailed = songs.size();
+                std::set<uint64_t> have;
+                for (auto& s : songs) have.insert(s.pid);
+                for (uint64_t pid : ids)
+                    if (have.insert(pid).second) songs.push_back(Song{pid});
+                Write(L"library: %zu song(s), %zu with details", songs.size(), detailed);
                 if (songs.empty())
                     Write(L"library: no songs in the reply (status %d, %u chars, error %lld, %lld section(s))", int(status), reply.size(),
                           cf.Int(plist, "err"), sections ? cf.ArrayCount(sections) : -1);

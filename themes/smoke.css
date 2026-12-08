@@ -74,5 +74,5 @@ Rectangle#HorizontalDecreaseRect { Fill: @accent; }
 Thumb#HorizontalThumb           { Background: @accent; }
 Ellipse#SliderInnerThumb        { Fill: @accent; }
 
-/* the lyrics / queue pane starts below the floating player bar instead of running under it */
-SplitView#ContentSplitView > Grid > Grid#PaneRoot { Margin: 0,84,0,0; }
+/* the lyrics / queue pane keeps its size; its contents start below the floating player bar */
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Padding: 0,84,0,0; }

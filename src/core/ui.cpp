@@ -92,6 +92,8 @@ struct UiState {
     muxc::Grid page{nullptr};
     wf::IInspectable frameLocal{nullptr}, indicatorLocal{nullptr};  // local Visibility values to put back
     mux::FrameworkElement hiddenIndicator{nullptr};
+    muxc::Control unhighlighted{nullptr};                     // Apple's selected row, shown unselected while our page is open
+    muxc::NavigationViewItem unhighlightedItem{nullptr};
     winrt::event_token navigatedToken{}, invokedToken{}, selectionToken{};
     wf::IInspectable navTapped{nullptr};  // our Tapped handler on the sidebar, to remove it again
     int64_t frameVisibilityToken = 0;
@@ -378,14 +380,6 @@ COLORREF ClearTopStrip(HWND h) {
     return before;
 }
 
-// Windows draws the window's 1px top border inside the client area, past every DWM colour setting: the line
-// along the top of see-through windows. A window region one pixel down cuts it off (and the square outline).
-void ClipTopRow(HWND h) {
-    RECT wr;
-    if (!GetWindowRect(h, &wr)) return;
-    SetWindowRgn(h, CreateRectRgn(0, 1, wr.right - wr.left, wr.bottom - wr.top), TRUE);  // the system owns the region
-}
-
 LRESULT CALLBACK ClearEraseProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
     if (m == WM_ERASEBKGND) {
         static bool logged = false;
@@ -398,7 +392,6 @@ LRESULT CALLBACK ClearEraseProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id,
     if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ClearEraseProc, id);
     const LRESULT r = DefSubclassProc(h, m, w, l);
     if (m == WM_PAINT || m == WM_SIZE || m == WM_ACTIVATE) ClearTopStrip(h);  // whatever WinUI painted there
-    if (m == WM_SIZE) ClipTopRow(h);
     if (m == WM_ACTIVATE || m == WM_SIZE || m == WM_WINDOWPOSCHANGED || m == WM_DWMCOMPOSITIONCHANGED) {
         // Apple Music's window code extends the caption 1px into the client area for its custom title bar,
         // and Windows paints caption material there: the line along the top. Keep it un-extended.
@@ -431,8 +424,6 @@ void SetSeeThrough(HWND hwnd, bool on) {
     const HRESULT frame = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
     if (!on)  // lets Apple Music's window code put its own frame extension back
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-    if (on) ClipTopRow(hwnd);
-    else SetWindowRgn(hwnd, nullptr, TRUE);
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
     if (on) ClearTopStrip(hwnd);
     wchar_t cls[64] = L"";
@@ -487,11 +478,21 @@ muxm::SystemBackdrop MakeGlass(const std::wstring& spec) {
                                       float(Num(args.size() > 2 ? args[2] : L"", 0.15)));
 }
 
+// The floating lyrics window (extras.cpp), told apart by its window title.
+bool IsLyricsWindow(const mux::FrameworkElement& content) {
+    auto root = content.XamlRoot();
+    if (!root) return false;
+    wchar_t title[32] = L"";
+    GetWindowTextW(reinterpret_cast<HWND>(root.ContentIslandEnvironment().AppWindowId().Value), title, 32);
+    return wcscmp(title, L"Overtone lyrics") == 0;
+}
+
 void ApplyBackdrop(UiState& s, const std::wstring& want) {
     for (auto& x : s.sources) {
         try {
-            // Overtone's own floating lyrics window keeps its own backdrop
-            if (auto root = x.src.Content().try_as<mux::FrameworkElement>(); root && root.Name() == L"OvertoneLyrics") continue;
+            // Overtone's own floating lyrics window keeps its own backdrop (wait until a window has content to tell)
+            auto content = x.src.Content().try_as<mux::FrameworkElement>();
+            if (!content || IsLyricsWindow(content)) continue;
             if (!x.saved) {
                 x.original = x.src.SystemBackdrop();
                 x.saved = true;
@@ -561,7 +562,6 @@ std::wstring PageXaml() {
            L"<ComboBox x:Name=\"OvertoneEvery\" Header=\"Mix in a song\" MinWidth=\"190\">"
            L"<ComboBoxItem Content=\"After every 2 songs\" Tag=\"2\"/><ComboBoxItem Content=\"After every 3 songs\" Tag=\"3\"/>"
            L"<ComboBoxItem Content=\"After every 4 songs\" Tag=\"4\"/><ComboBoxItem Content=\"After every 5 songs\" Tag=\"5\"/></ComboBox>"
-           L"<ToggleSwitch x:Name=\"OvertoneArtist\" Header=\"Favour the artist that is playing\"/>"
            L"</StackPanel>"
            L"<TextBlock Text=\"Playback\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
            L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\">"
@@ -870,10 +870,6 @@ void InjectPage(UiState& s) {
         every.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::player::SetSmartEvery(_wtoi(tagOf(sender).c_str()));
         });
-    if (auto artist = Named<muxc::ToggleSwitch>(page, L"OvertoneArtist"))
-        artist.Toggled([](wf::IInspectable const& sender, auto&&) {
-            if (!State().syncing) ot::player::SetPreferArtist(sender.as<muxc::ToggleSwitch>().IsOn());
-        });
     if (auto lyrics = Named<muxc::ToggleSwitch>(page, L"OvertoneLyrics"))
         lyrics.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetFloatingLyrics(sender.as<muxc::ToggleSwitch>().IsOn());
@@ -937,7 +933,6 @@ void ShowPage(UiState& s) {
     pick(L"OvertoneSleep", ot::player::SleepMinutes());
     pick(L"OvertoneSpeed", ot::player::Speed());
     pick(L"OvertoneEvery", ot::player::SmartEvery());
-    if (auto artist = Named<muxc::ToggleSwitch>(s.page, L"OvertoneArtist")) artist.IsOn(ot::player::PreferArtist());
     if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
     if (auto eq = Named<muxc::ToggleSwitch>(s.page, L"OvertoneGenreEq")) eq.IsOn(ot::extras::GenreEq());
     s.syncing = false;
@@ -950,6 +945,14 @@ void ShowPage(UiState& s) {
                 s.hiddenIndicator = ind;
                 s.indicatorLocal = ind.ReadLocalValue(mux::UIElement::VisibilityProperty());
                 ind.Visibility(mux::Visibility::Collapsed);
+            }
+    // and its highlight: show Apple's selected row as a normal one (visual state only; Apple's selection is untouched)
+    if (auto selected = s.nav.SelectedItem())
+        if (auto container = s.nav.ContainerFromMenuItem(selected))
+            if (auto presenter = FindNamed(container, L"NavigationViewItemPresenter").try_as<muxc::Control>()) {
+                mux::VisualStateManager::GoToState(presenter, L"Normal", false);
+                s.unhighlighted = presenter;
+                s.unhighlightedItem = container.try_as<muxc::NavigationViewItem>();
             }
     s.pageOpen = true;
     SetRowVisual(s);
@@ -964,6 +967,11 @@ void HidePage(UiState& s) {
     if (s.frame) RestoreLocal(s.frame, mux::UIElement::VisibilityProperty(), s.frameLocal);
     if (s.hiddenIndicator) RestoreLocal(s.hiddenIndicator, mux::UIElement::VisibilityProperty(), s.indicatorLocal);
     s.hiddenIndicator = nullptr;
+    // only if it is still Apple's selection (leaving by clicking another row has already moved it)
+    if (s.unhighlighted && s.unhighlightedItem && s.unhighlightedItem.IsSelected())
+        mux::VisualStateManager::GoToState(s.unhighlighted, L"Selected", false);
+    s.unhighlighted = nullptr;
+    s.unhighlightedItem = nullptr;
     s.frameLocal = s.indicatorLocal = nullptr;
     SetRowVisual(s);
 }
@@ -1375,6 +1383,8 @@ void OnElementRemoved(InstanceHandle h) {
         s.originalCard = nullptr;
         s.frameLocal = s.indicatorLocal = nullptr;
         s.hiddenIndicator = nullptr;
+        s.unhighlighted = nullptr;
+        s.unhighlightedItem = nullptr;
         s.navigatedToken = s.invokedToken = s.selectionToken = {};
         s.navTapped = nullptr;
         s.frameVisibilityToken = 0;

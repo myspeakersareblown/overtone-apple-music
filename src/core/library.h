@@ -19,7 +19,10 @@ void Disconnect();
 bool Connected();
 
 // Fetches every song in the library. `done` runs on an arbitrary thread with the list (empty on failure).
-void FetchSongs(std::function<void(std::vector<Song>)> done, int64_t propsSetting = 1);
+// propsSetting 0 (the default) asks for song ids only. Apple's library service sends each song's details once
+// per connection, and this is Apple Music's own connection: details fetched here never reach Apple Music's
+// lists, which then show no rows. Ids alone leave its lists intact.
+void FetchSongs(std::function<void(std::vector<Song>)> done, int64_t propsSetting = 0);
 
 // What Apple's player takes to queue a library song.
 winrt::AMP::Services::CommonModels::ContentDescriptor SongDescriptor(uint64_t pid);

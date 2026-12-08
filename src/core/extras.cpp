@@ -4,6 +4,8 @@
 //   - genre EQ: on each new song, Apple's equalizer switches to the built-in preset named after its genre.
 #include "pch.h"
 
+#include <winrt/Microsoft.UI.Xaml.Documents.h>
+
 #include "core.h"
 #include "extras.h"
 #include "log.h"
@@ -19,14 +21,20 @@ using ot::log::Write;
 
 namespace {
 
+struct Word {
+    int64_t start = 0, end = 0;  // milliseconds
+    std::wstring text;           // with the space that follows it, if any
+};
+
 struct Line {
     int64_t start = 0, end = 0;  // milliseconds
     std::wstring text;
+    std::vector<Word> words;     // word timing, when the lyrics have it
 };
 
 struct State {
     mud::DispatcherQueue dispatcher{nullptr};
-    mud::DispatcherQueueTimer timer{nullptr};  // 5 ticks a second while either feature is on
+    mud::DispatcherQueueTimer timer{nullptr};  // 20 ticks a second while either feature is on
     int ticks = 0;
 
     bool lyrics = false;
@@ -37,7 +45,18 @@ struct State {
     bool loaded = false;
     bool requested = false;  // asked Apple to load this song's lyrics
     bool visible = false;    // the window hides while there are no synced lyrics
-    std::wstring shown1, shown2;
+    int shownLine = -2;          // index of the line on screen: -1 the note before the first line, -2 nothing yet
+    int lit = -1;                // how many of its words are lit
+    std::vector<mux::Documents::Run> runs;  // its words
+    std::wstring shown2;         // the next line on screen
+    mux::Media::Brush bright{nullptr}, dim{nullptr};  // sung and not yet sung words
+    // The glow: faint copies of the current line in two rings around it, with only the sung words coloured.
+    mux::FrameworkElement lineHost{nullptr};  // the current line with its glow, moved as one
+    std::vector<muxc::TextBlock> glowLayers;
+    std::vector<std::vector<mux::Documents::Run>> glowRuns;  // per layer, one run per word
+    std::vector<mux::Media::Brush> glowBrushes;              // per layer: inner ring stronger than outer
+    mux::Media::Brush clear{nullptr};
+    int64_t rawPosition = -1, rawAt = 0, smoothed = 0;  // SmoothPosition
     mux::Media::Brush lookBackground{nullptr}, lookText{nullptr};  // the active theme's (SetLyricsLook)
 
     bool genreEq = false;
@@ -62,12 +81,95 @@ std::wstring Lower(std::wstring s) {
 
 constexpr int kWidth = 900, kHeight = 124;
 
-void SetLines(const std::wstring& a, const std::wstring& b) {
-    if (!g.line1 || (a == g.shown1 && b == g.shown2)) return;
-    g.shown1 = a;
-    g.shown2 = b;
-    g.line1.Text(a);
-    g.line2.Text(b);
+void ForgetGlow() {
+    g.lineHost = nullptr;
+    g.glowLayers.clear();
+    g.glowRuns.clear();
+    g.glowBrushes.clear();
+}
+
+// Forgets what is on screen, so the next tick writes everything again.
+void ResetShown() {
+    g.shownLine = -2;
+    g.lit = -1;
+    g.runs.clear();
+    g.shown2.clear();
+}
+
+// Fades an element in and lifts it a little, on the compositor (Apple's lyrics move the same way).
+void Glide(const mux::UIElement& element, float rise) {
+    try {
+        auto visual = mux::Hosting::ElementCompositionPreview::GetElementVisual(element);
+        auto compositor = visual.Compositor();
+        mux::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(element, true);
+        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f}, {0.2f, 1.0f});
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0.0f, 0.0f);
+        fade.InsertKeyFrame(1.0f, 1.0f, ease);
+        fade.Duration(std::chrono::milliseconds(280));
+        auto slide = compositor.CreateVector3KeyFrameAnimation();
+        slide.InsertKeyFrame(0.0f, {0.0f, rise, 0.0f});
+        slide.InsertKeyFrame(1.0f, {0.0f, 0.0f, 0.0f}, ease);
+        slide.Duration(std::chrono::milliseconds(360));
+        visual.StartAnimation(L"Opacity", fade);
+        visual.StartAnimation(L"Translation", slide);
+    } catch (...) {
+    }
+}
+
+// Puts line `index` on screen (its words lit up to `ms`) with `next` under it.
+void ShowLine(int index, int64_t ms, const std::wstring& next) {
+    if (!g.line1) return;
+    if (index != g.shownLine) {
+        g.shownLine = index;
+        g.lit = -1;
+        g.runs.clear();
+        auto inlines = g.line1.Inlines();
+        inlines.Clear();
+        auto add = [&](const std::wstring& text) {
+            mux::Documents::Run run;
+            run.Text(text);
+            inlines.Append(run);
+            g.runs.push_back(run);
+        };
+        if (index < 0) add(L"\u266A");
+        else if (g.lines[index].words.empty()) add(g.lines[index].text);
+        else
+            for (auto const& word : g.lines[index].words) add(word.text);
+        for (size_t layer = 0; layer < g.glowLayers.size(); ++layer) {
+            auto glowInlines = g.glowLayers[layer].Inlines();
+            glowInlines.Clear();
+            g.glowRuns[layer].clear();
+            for (auto const& run : g.runs) {
+                mux::Documents::Run copy;
+                copy.Text(run.Text());
+                glowInlines.Append(copy);
+                g.glowRuns[layer].push_back(copy);
+            }
+        }
+        Glide(g.lineHost ? g.lineHost : g.line1, 12.0f);
+    }
+    // words light up as they are sung; a line without word timing is lit whole
+    int lit = static_cast<int>(g.runs.size());
+    if (index >= 0 && !g.lines[index].words.empty()) {
+        lit = 0;
+        for (auto const& word : g.lines[index].words) {
+            if (word.start > ms) break;
+            ++lit;
+        }
+    }
+    if (lit != g.lit) {
+        g.lit = lit;
+        for (size_t i = 0; i < g.runs.size(); ++i) g.runs[i].Foreground(static_cast<int>(i) < lit ? g.bright : g.dim);
+        for (size_t layer = 0; layer < g.glowRuns.size(); ++layer)  // the glow follows the sung words
+            for (size_t i = 0; i < g.glowRuns[layer].size(); ++i)
+                g.glowRuns[layer][i].Foreground(static_cast<int>(i) < lit ? g.glowBrushes[layer] : g.clear);
+    }
+    if (next != g.shown2) {
+        g.shown2 = next;
+        g.line2.Text(next);
+        Glide(g.line2, 8.0f);
+    }
 }
 
 void StyleWindow() {
@@ -77,6 +179,19 @@ void StyleWindow() {
     auto text = g.lookText ? g.lookText : mux::Media::SolidColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255});
     g.line1.Foreground(text);
     g.line2.Foreground(text);
+    winrt::Windows::UI::Color c{255, 255, 255, 255};
+    if (auto solid = text.try_as<mux::Media::SolidColorBrush>()) c = solid.Color();
+    g.bright = mux::Media::SolidColorBrush(c);
+    g.clear = mux::Media::SolidColorBrush(winrt::Windows::UI::Color{0, c.R, c.G, c.B});
+    g.glowBrushes.clear();
+    for (size_t layer = 0; layer < g.glowLayers.size(); ++layer) {
+        auto glow = c;
+        glow.A = layer < 8 ? 0x14 : 0x0A;  // inner ring, then outer ring: a soft halo, not a second outline
+        g.glowBrushes.push_back(mux::Media::SolidColorBrush(glow));
+    }
+    c.A = static_cast<uint8_t>(c.A * 0.38);
+    g.dim = mux::Media::SolidColorBrush(c);
+    g.lit = -1;  // recolour the words on the next tick
 }
 
 void CloseWindow() {
@@ -84,8 +199,8 @@ void CloseWindow() {
     auto window = g.window;
     g.window = nullptr;
     g.line1 = g.line2 = nullptr;
-    g.shown1.clear();
-    g.shown2.clear();
+    ForgetGlow();
+    ResetShown();
     try {
         window.Close();
     } catch (...) {
@@ -98,8 +213,9 @@ void OpenWindow() {
                     L"<Grid xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" "
                     L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" x:Name=\"OvertoneLyrics\" Background=\"Transparent\" Padding=\"28,8\">"
                     L"<StackPanel VerticalAlignment=\"Center\" Spacing=\"2\">"
+                    L"<Grid x:Name=\"OvertoneLineHost\"><Grid x:Name=\"OvertoneGlow\" IsHitTestVisible=\"False\"/>"
                     L"<TextBlock x:Name=\"OvertoneLyric\" FontSize=\"26\" FontWeight=\"SemiBold\" TextAlignment=\"Center\" "
-                    L"TextTrimming=\"CharacterEllipsis\" Foreground=\"#FFFFFFFF\"/>"
+                    L"TextTrimming=\"CharacterEllipsis\" Foreground=\"#FFFFFFFF\"/></Grid>"
                     L"<TextBlock x:Name=\"OvertoneLyricNext\" FontSize=\"16\" Opacity=\"0.55\" TextAlignment=\"Center\" "
                     L"TextTrimming=\"CharacterEllipsis\" Foreground=\"#FFFFFFFF\"/>"
                     L"</StackPanel></Grid>")
@@ -126,9 +242,36 @@ void OpenWindow() {
     window.Closed([](auto&&, auto&&) {
         g.window = nullptr;
         g.line1 = g.line2 = nullptr;
+        ResetShown();  // a reopened window starts blank, so the next tick must write both lines
     });
     g.line1 = root.FindName(L"OvertoneLyric").as<muxc::TextBlock>();
     g.line2 = root.FindName(L"OvertoneLyricNext").as<muxc::TextBlock>();
+    // the glow: two rings of faint copies of the current line (see ShowLine)
+    try {
+        ForgetGlow();  // a reopened window builds its own
+        g.lineHost = root.FindName(L"OvertoneLineHost").as<mux::FrameworkElement>();
+        auto glowHost = root.FindName(L"OvertoneGlow").as<muxc::Grid>();
+        for (const float radius : {0.9f, 1.8f})
+            for (int k = 0; k < 8; ++k) {
+                muxc::TextBlock layer;
+                layer.FontSize(g.line1.FontSize());
+                layer.FontWeight(g.line1.FontWeight());
+                layer.TextAlignment(g.line1.TextAlignment());
+                layer.TextTrimming(g.line1.TextTrimming());
+                mux::Media::TranslateTransform shift;
+                shift.X(radius * std::cos(k * 0.785398f));
+                shift.Y(radius * std::sin(k * 0.785398f));
+                layer.RenderTransform(shift);
+                glowHost.Children().Append(layer);
+                g.glowLayers.push_back(layer);
+                g.glowRuns.emplace_back();
+            }
+    } catch (winrt::hresult_error const& e) {
+        Fail(L"floating lyrics glow", e);
+        ForgetGlow();
+    } catch (...) {
+        ForgetGlow();
+    }
     g.window = window;
     StyleWindow();
     g.visible = false;  // shown by the first tick that has synced lyrics
@@ -193,6 +336,24 @@ std::wstring PlainText(const std::wstring& xml) {
     return out;
 }
 
+// Word timing: the innermost <span begin=".." end="..">word</span> elements, each keeping the space after it.
+std::vector<Word> ParseWords(const std::wstring& xml) {
+    std::vector<Word> words;
+    for (size_t at = xml.find(L"<span"); at != std::wstring::npos; at = xml.find(L"<span", at + 1)) {
+        const size_t tagEnd = xml.find(L'>', at);
+        const size_t close = tagEnd == std::wstring::npos ? std::wstring::npos : xml.find(L"</span>", tagEnd);
+        if (close == std::wstring::npos) break;
+        const std::wstring inner = xml.substr(tagEnd + 1, close - tagEnd - 1);
+        if (inner.find(L'<') != std::wstring::npos) continue;  // a span of spans (background vocals): its words follow
+        const std::wstring tag = xml.substr(at, tagEnd - at);
+        Word word{ParseClock(Attribute(tag, L"begin")), ParseClock(Attribute(tag, L"end")), PlainText(inner)};
+        const size_t after = close + 7;
+        if ((after < xml.size() && iswspace(xml[after])) || (!inner.empty() && iswspace(inner.back()))) word.text += L' ';
+        if (word.start >= 0 && !word.text.empty()) words.push_back(std::move(word));
+    }
+    return words;
+}
+
 // The timed lines of a TTML lyrics document: every <p begin=".." end="..">.
 std::vector<Line> ParseTtml(const std::wstring& ttml) {
     std::vector<Line> lines;
@@ -202,6 +363,7 @@ std::vector<Line> ParseTtml(const std::wstring& ttml) {
         const std::wstring tag = ttml.substr(at, tagEnd - at);
         Line line{ParseClock(Attribute(tag, L"begin")), ParseClock(Attribute(tag, L"end")),
                   PlainText(ttml.substr(tagEnd + 1, close - tagEnd - 1))};
+        line.words = ParseWords(ttml.substr(tagEnd + 1, close - tagEnd - 1));
         if (line.start >= 0 && line.end > line.start && !line.text.empty()) lines.push_back(std::move(line));
     }
     return lines;
@@ -216,6 +378,32 @@ void ShowWindow(bool show) {
     else app.Hide();
 }
 
+// Apple updates the play position only a few times a second. Between updates, count on from the last one at
+// the playing speed, so words light on time instead of in bursts; never step back for a late update, only for
+// a real seek. kLeadMs lights each word a moment early, the way it is felt.
+constexpr int64_t kLeadMs = 120;
+
+template <typename Now>
+int64_t SmoothPosition(const amp::Player& player, const Now& now) {
+    using namespace std::chrono;
+    const int64_t raw = duration_cast<milliseconds>(now.CurrentPosition()).count();
+    const int64_t clock = duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+    if (raw != g.rawPosition) {
+        g.rawPosition = raw;
+        g.rawAt = clock;
+    }
+    double rate = 1.0;
+    bool playing = false;
+    if (auto state = player.PlayerState()) {
+        playing = state.IsPlaying();
+        if (state.TargetPlayRate() > 0) rate = state.TargetPlayRate();
+    }
+    int64_t estimate = raw + (playing ? static_cast<int64_t>(std::min<int64_t>(clock - g.rawAt, 1500) * rate) : 0);
+    if (estimate < g.smoothed && g.smoothed - estimate < 1500) estimate = g.smoothed;
+    g.smoothed = estimate;
+    return estimate + kLeadMs;
+}
+
 void TickLyrics() {
     if (!g.window) return;
     auto player = amp::Player::Current();
@@ -225,6 +413,9 @@ void TickLyrics() {
         g.song = id;
         g.lines.clear();
         g.loaded = false;
+        g.rawPosition = -1;
+        g.smoothed = 0;
+        ResetShown();
         g.requested = false;
     }
     if (!g.loaded) {
@@ -239,17 +430,11 @@ void TickLyrics() {
         }
     }
     if (g.lines.empty()) return ShowWindow(false);  // no synced lyrics for this song
-    const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.CurrentPosition()).count();
+    const int64_t ms = SmoothPosition(player, now);
     // the line that started last stays up through the gap before the next one, like Apple's own lyrics pane
-    std::wstring current, next;
-    for (auto const& line : g.lines) {
-        if (line.start <= ms) current = line.text;
-        else {
-            next = line.text;
-            break;
-        }
-    }
-    SetLines(current.empty() ? L"♪" : current, next);
+    int index = -1;
+    for (size_t i = 0; i < g.lines.size() && g.lines[i].start <= ms; ++i) index = static_cast<int>(i);
+    ShowLine(index, ms, index + 1 < static_cast<int>(g.lines.size()) ? g.lines[index + 1].text : std::wstring());
     ShowWindow(true);
 }
 
@@ -296,10 +481,16 @@ void SaveUserEq() {
     if (!player) return;
     g.saved = true;
     player.GetCurrentEQPresetAsync().Completed([](auto const& op, wf::AsyncStatus status) {
-        if (status == wf::AsyncStatus::Completed) g.originalPreset = op.GetResults();
+        try {  // runs on a background thread: an exception here would end Apple Music
+            if (status == wf::AsyncStatus::Completed) g.originalPreset = op.GetResults();
+        } catch (...) {
+        }
     });
     player.GetEQEnabledAsync().Completed([](auto const& op, wf::AsyncStatus status) {
-        if (status == wf::AsyncStatus::Completed) g.originalEnabled = op.GetResults();
+        try {
+            if (status == wf::AsyncStatus::Completed) g.originalEnabled = op.GetResults();
+        } catch (...) {
+        }
     });
 }
 
@@ -320,11 +511,11 @@ void UpdateTimer() {
     const bool want = g.lyrics || g.genreEq;
     if (want && !g.timer && g.dispatcher) {
         g.timer = g.dispatcher.CreateTimer();
-        g.timer.Interval(std::chrono::milliseconds(200));
+        g.timer.Interval(std::chrono::milliseconds(50));  // word timing needs a quick tick
         g.timer.Tick([](auto&&, auto&&) {
             try {
                 if (g.lyrics) TickLyrics();
-                if (g.genreEq && ++g.ticks % 5 == 0) TickGenre();
+                if (g.genreEq && ++g.ticks % 20 == 0) TickGenre();
             } catch (winrt::hresult_error const& e) {
                 Fail(L"extras", e);
             } catch (...) {
@@ -364,7 +555,8 @@ bool SelfCheck() {
         L"<tt><body><div><p begin=\"1.5\" end=\"0:03.25\"><span begin=\"1.5\">Rock &amp;</span> <span>roll</span></p>"
         L"<p begin=\"00:01:00.000\" end=\"61s\">one<br/>more</p><p begin=\"x\" end=\"2\">bad</p></div></body></tt>");
     if (lines.size() != 2 || lines[0].start != 1500 || lines[0].end != 3250 || lines[0].text != L"Rock & roll" ||
-        lines[1].start != 60000 || lines[1].end != 61000 || lines[1].text != L"one more")
+        lines[1].start != 60000 || lines[1].end != 61000 || lines[1].text != L"one more" || lines[0].words.size() != 1 ||
+        lines[0].words[0].start != 1500 || lines[0].words[0].text != L"Rock & " || !lines[1].words.empty())
         return false;
     return PresetForGenre(L"Hip-Hop/Rap") == L"Hip-Hop" && PresetForGenre(L"R&B/Soul") == L"R&B" &&
            PresetForGenre(L"Alternative") == L"Rock" && PresetForGenre(L"K-Pop") == L"Pop" &&

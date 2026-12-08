@@ -167,8 +167,11 @@ void UpdateButton(uint64_t current) {
 void Arrange();
 
 void LoadSongs() {
+    // shortcut: library mixing is off until a read that leaves Apple Music's own lists intact exists (a full read
+    // empties its playlists; an id-only read is rejected). Smart Shuffle still shuffles. Re-enable with that fix.
+    return;
     if (g.loading) return;
-    if (g.loadFailedAt && GetTickCount64() - g.loadFailedAt < 30000) return;  // don't hammer the engine
+    if (g.loadFailedAt) return;  // one try each time Smart Shuffle is switched on: a failed read is never repeated
     if (!ot::library::Connected()) {  // picked up the next time Apple Music talks to its library
         static bool logged = false;
         if (!logged) logged = true, Write(L"smart shuffle: waiting for Apple Music's library connection");
@@ -182,7 +185,7 @@ void LoadSongs() {
             g.loading = false;
             g.songs = std::move(songs);
             g.loadFailedAt = g.songs.empty() ? GetTickCount64() : 0;
-            Write(L"smart shuffle: %zu song(s) in the library%s", g.songs.size(), g.songs.empty() ? L"; trying again in 30 s" : L"");
+            Write(L"smart shuffle: %zu song(s) in the library%s", g.songs.size(), g.songs.empty() ? L"; not trying again until Smart Shuffle is switched on again" : L"");
             if (!g.songs.empty()) Arrange();
           } catch (...) {
             g.loading = false;

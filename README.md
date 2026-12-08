@@ -43,11 +43,12 @@ or left running in the background, and one click puts Apple Music back exactly a
     button to turn Overtone off. Every setting is remembered for next time.
 
 ### Playback extras
-- **Smart Shuffle**: a sparkle button next to shuffle, like Spotify's. It keeps your queue shuffled and mixes
-  in songs from your own library (see [How Smart Shuffle works](#how-smart-shuffle-works)).
+- **Smart Shuffle**: a sparkle button next to shuffle, like Spotify's. It keeps your queue shuffled; mixing
+  in songs from your library is paused in this version (see [Smart Shuffle](#smart-shuffle)).
 - **Floating lyrics**: a small window that stays on top of everything and shows the line being sung, with
-  the next line dimmed underneath, in the colours of your theme. Drag it anywhere. It hides itself when a
-  song has no synced lyrics.
+  the next line dimmed underneath, in the colours of your theme. Like Apple's own lyrics view, each word
+  lights up with a soft glow as it's sung (whole lines, for songs timed line by line), and each new line
+  glides in. Drag it anywhere. It hides itself when a song has no synced lyrics.
 - **Genre equalizer**: every time a new song starts, Apple Music's equalizer switches to its preset for that
   song's genre (Hip-Hop, R&B, Rock, Dance, Electronic, Jazz, Classical, Latin, Acoustic, Pop...). Turning it
   off puts your own equalizer setting back.
@@ -55,19 +56,24 @@ or left running in the background, and one click puts Apple Music back exactly a
   out gently, then the volume is put back for next time.
 - **Playback speed**: 0.75x, 1x, 1.25x or 1.5x.
 
-### How Smart Shuffle works
+### Smart Shuffle
+How it's designed to work:
 1. Turn it on with the sparkle button next to shuffle. Apple Music's own shuffle stays on, so your queue
    keeps playing in a random order.
 2. Overtone reads the songs in your library through Apple Music's own library connection, the same one the
    Songs page uses. Nothing is sent anywhere, and it needs no Apple account access of its own.
 3. As songs play, it watches what's coming up next. After every two to five songs (you choose in Settings)
-   it slips in a song from your library that isn't already in the queue and hasn't been mixed in yet. If you
-   like, it favours songs by the artist that's playing.
+   it slips in a random song from your library that isn't already in the queue and hasn't been mixed in yet.
 4. Mixed-in songs are added with Apple Music's own "Play Next" and marked with a dot under the sparkle
    button. They play like any other song: skip, like or add them as usual.
 5. Turning it off removes the songs it added that haven't played yet and leaves your queue as it was.
 
 It works whether or not the Up Next panel is open.
+
+**In this version the library mix (steps 2 to 4) is paused.** Apple's library service hands each song's
+details to only one reader per connection, so reading the library the way 0.2.0 did could leave Apple
+Music's own playlists showing no songs. Until Overtone has a way to read the library that leaves Apple
+Music's lists intact, the sparkle button keeps your queue shuffled but doesn't add songs.
 
 ### Make it yours
 - Themes are plain text files in a small CSS-like language (see [Writing a theme](#writing-a-theme)). Save
@@ -81,8 +87,7 @@ It works whether or not the Up Next panel is open.
 - **Turn off Overtone** (or closing Apple Music) puts back every colour, the sidebar, the buttons, the
   window effects, the queue, the equalizer and the playback speed exactly as they were.
 - Theming goes through Windows' own UI diagnostics interface rather than patched code, so most Apple Music
-  updates don't break it. Smart Shuffle's library access is tied to the Apple Music version each release was
-  built for; on a newer Apple Music it switches itself off until Overtone is updated.
+  updates don't break it.
 
 ## Install
 
