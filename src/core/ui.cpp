@@ -6,6 +6,7 @@
 #include "pch.h"
 
 #include "core.h"
+#include "extras.h"
 #include "log.h"
 #include "player.h"
 
@@ -21,6 +22,9 @@ using ot::log::Write;
 #define OT_XMLNS                                                              \
     L"xmlns=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\" " \
     L"xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" "
+// Theme card size, shared by the card and the placeholder holding its spot until it is built.
+#define OT_CARD_W L"228"
+#define OT_CARD_H L"236"
 
 namespace ot::ui {
 mux::FrameworkElement FindNamed(const mux::DependencyObject& root, const wchar_t* name, int depth) {
@@ -89,7 +93,21 @@ struct UiState {
     wf::IInspectable frameLocal{nullptr}, indicatorLocal{nullptr};  // local Visibility values to put back
     mux::FrameworkElement hiddenIndicator{nullptr};
     winrt::event_token navigatedToken{}, invokedToken{}, selectionToken{};
+    wf::IInspectable navTapped{nullptr};  // our Tapped handler on the sidebar, to remove it again
+    int64_t frameVisibilityToken = 0;
     bool pageOpen = false, syncing = false;
+    // Theme cards are built as they scroll into view and kept between visits.
+    struct CardSlot {
+        std::wstring name;
+        fs::path path;
+        muxc::Grid holder{nullptr};
+        muxc::Button card{nullptr};
+        muxm::Brush accent{nullptr};
+        winrt::event_token token{};
+    };
+    std::vector<CardSlot> slots;
+    std::wstring cardsSignature;  // theme files and their write times when the slots were laid out
+    muxc::Button originalCard{nullptr};
 
     // artwork(): brushes showing the current song's cover, refreshed when the song changes.
     std::vector<muxm::ImageBrush> artBrushes;
@@ -346,39 +364,101 @@ struct GlassBackdrop : muxm::SystemBackdropT<GlassBackdrop> {
 // WinUI's window fills its whole client area on WM_ERASEBKGND with an opaque theme colour, and the XAML island
 // sits 1px below the top edge, so that strip shows as a white line once the window is see-through.
 // GDI black is fully transparent under blur-behind.
+// Paints the client rows above the XAML island transparent black, straight into the window's surface.
+// Returns the pixel colour found there first (for the log).
+COLORREF ClearTopStrip(HWND h) {
+    RECT rc;
+    GetClientRect(h, &rc);
+    rc.bottom = std::min<LONG>(rc.bottom, 2);
+    HDC dc = GetDC(h);
+    if (!dc) return CLR_INVALID;
+    const COLORREF before = GetPixel(dc, rc.right / 2, 0);
+    FillRect(dc, &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    ReleaseDC(h, dc);
+    return before;
+}
+
+// Windows draws the window's 1px top border inside the client area, past every DWM colour setting: the line
+// along the top of see-through windows. A window region one pixel down cuts it off (and the square outline).
+void ClipTopRow(HWND h) {
+    RECT wr;
+    if (!GetWindowRect(h, &wr)) return;
+    SetWindowRgn(h, CreateRectRgn(0, 1, wr.right - wr.left, wr.bottom - wr.top), TRUE);  // the system owns the region
+}
+
 LRESULT CALLBACK ClearEraseProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
     if (m == WM_ERASEBKGND) {
+        static bool logged = false;
+        if (!logged) logged = true, Write(L"see-through: took over a window erase");
         RECT rc;
         GetClientRect(h, &rc);
         FillRect(reinterpret_cast<HDC>(w), &rc, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         return 1;
     }
     if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ClearEraseProc, id);
-    return DefSubclassProc(h, m, w, l);
+    const LRESULT r = DefSubclassProc(h, m, w, l);
+    if (m == WM_PAINT || m == WM_SIZE || m == WM_ACTIVATE) ClearTopStrip(h);  // whatever WinUI painted there
+    if (m == WM_SIZE) ClipTopRow(h);
+    if (m == WM_ACTIVATE || m == WM_SIZE || m == WM_WINDOWPOSCHANGED || m == WM_DWMCOMPOSITIONCHANGED) {
+        // Apple Music's window code extends the caption 1px into the client area for its custom title bar,
+        // and Windows paints caption material there: the line along the top. Keep it un-extended.
+        const MARGINS none{0, 0, 0, 0};
+        DwmExtendFrameIntoClientArea(h, &none);
+    }
+    return r;
 }
 
 void SetSeeThrough(HWND hwnd, bool on) {
     if (!IsWindow(hwnd)) return;
-    if (on) SetWindowSubclass(hwnd, ClearEraseProc, 1, 0);
-    else RemoveWindowSubclass(hwnd, ClearEraseProc, 1);
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+    const BOOL sub = on ? SetWindowSubclass(hwnd, ClearEraseProc, 1, 0) : RemoveWindowSubclass(hwnd, ClearEraseProc, 1);
     HRGN rgn = on ? CreateRectRgn(-2, -2, -1, -1) : nullptr;
     DWM_BLURBEHIND bb{DWM_BB_ENABLE | (on ? DWM_BB_BLURREGION : 0u), on, rgn, FALSE};
-    DwmEnableBlurBehindWindow(hwnd, &bb);
+    const HRESULT blur = DwmEnableBlurBehindWindow(hwnd, &bb);
     if (rgn) DeleteObject(rgn);
     const COLORREF border = on ? DWMWA_COLOR_NONE : DWMWA_COLOR_DEFAULT;  // drop the square 1px outline
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof border);
+    const HRESULT edge = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof border);
+    const MARGINS none{0, 0, 0, 0};  // see ClearEraseProc; off: a frame change below lets Apple's code re-extend it
+    const HRESULT extend = on ? DwmExtendFrameIntoClientArea(hwnd, &none) : S_OK;
+    // Windows still draws a 1px caption strip behind the top row of the client area, in the caption colour
+    // (white in light mode); with nothing in front of it that shows as a line. Make it as dark as Windows allows.
+    // Windows draws the window's top border inside the client area (y=0) for these windows, and hiding the
+    // border colour does not reach that segment; in dark frame mode it is drawn dark instead of white.
+    static BOOL appDark = FALSE;  // Apple Music's own setting, put back on detach
+    if (on) DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &appDark, sizeof appDark);
+    const BOOL dark = on ? TRUE : appDark;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof dark);
+    const COLORREF caption = on ? RGB(0, 0, 0) : DWMWA_COLOR_DEFAULT;
+    const HRESULT frame = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof caption);
+    if (!on)  // lets Apple Music's window code put its own frame extension back
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    if (on) ClipTopRow(hwnd);
+    else SetWindowRgn(hwnd, nullptr, TRUE);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
+    if (on) ClearTopStrip(hwnd);
+    wchar_t cls[64] = L"";
+    GetClassNameW(hwnd, cls, 64);
+    Write(L"see-through %s: window %p (%s, top-level %d) subclass %d, blur 0x%08X, border 0x%08X, caption 0x%08X, extend 0x%08X",
+          on ? L"on" : L"off", hwnd, cls, int(GetAncestor(hwnd, GA_ROOT) == hwnd), sub, static_cast<unsigned>(blur),
+          static_cast<unsigned>(edge), static_cast<unsigned>(frame), static_cast<unsigned>(extend));
 }
 
 struct ClearBackdrop : muxm::SystemBackdropT<ClearBackdrop> {
     void OnTargetConnected(winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop const& target, mux::XamlRoot const& root) {
         muxm::SystemBackdropT<ClearBackdrop>::OnTargetConnected(target, root);
-        // System composition needs a Windows.System dispatcher queue on this thread; kept for the process.
-        static thread_local winrt::Windows::System::DispatcherQueueController queue{nullptr};
+        try {
+            Connect(target, root);
+        } catch (...) {
+            Write(L"see-through backdrop could not start");
+        }
+    }
+
+    void Connect(winrt::Microsoft::UI::Composition::ICompositionSupportsSystemBackdrop const& target, mux::XamlRoot const& root) {
+        // System composition needs a Windows.System dispatcher queue on this thread. Kept for the process and
+        // never released: a thread_local would be destroyed as Apple Music's UI thread exits.
+        static thread_local ABI::Windows::System::IDispatcherQueueController* queue = nullptr;
         if (!winrt::Windows::System::DispatcherQueue::GetForCurrentThread() && !queue) {
             DispatcherQueueOptions o{sizeof o, DQTYPE_THREAD_CURRENT, DQTAT_COM_NONE};
-            winrt::check_hresult(CreateDispatcherQueueController(
-                o, reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(winrt::put_abi(queue))));
+            winrt::check_hresult(CreateDispatcherQueueController(o, &queue));
         }
         if (!m_compositor) m_compositor = winrt::Windows::UI::Composition::Compositor();
         target.SystemBackdrop(m_compositor.CreateColorBrush(Color{0, 0, 0, 0}));
@@ -410,6 +490,8 @@ muxm::SystemBackdrop MakeGlass(const std::wstring& spec) {
 void ApplyBackdrop(UiState& s, const std::wstring& want) {
     for (auto& x : s.sources) {
         try {
+            // Overtone's own floating lyrics window keeps its own backdrop
+            if (auto root = x.src.Content().try_as<mux::FrameworkElement>(); root && root.Name() == L"OvertoneLyrics") continue;
             if (!x.saved) {
                 x.original = x.src.SystemBackdrop();
                 x.saved = true;
@@ -449,15 +531,40 @@ std::wstring PageXaml() {
            L"<ScrollViewer x:Name=\"OvertonePageScroll\" HorizontalScrollMode=\"Disabled\" VerticalScrollBarVisibility=\"Auto\">"
            L"<StackPanel x:Name=\"OvertonePageBody\" Padding=\"40,97,40,48\">"
            L"<TextBlock x:Name=\"OvertonePageTitle\" Text=\"Themes\" FontSize=\"34\" FontWeight=\"Bold\"/>"
-           L"<TextBlock x:Name=\"OvertonePageIntro\" FontSize=\"14\" Opacity=\"0.65\" Margin=\"0,6,0,28\" TextWrapping=\"Wrap\" "
+           L"<SelectorBar x:Name=\"OvertoneTabs\" Margin=\"-12,10,0,22\">"
+           // own labels: the built-in one picks up Apple's icon font
+           L"<SelectorBarItem x:Name=\"OvertoneTabThemes\" IsSelected=\"True\"><SelectorBarItem.Child>"
+           L"<TextBlock Text=\"Themes\" FontFamily=\"Segoe UI Variable Text\" FontSize=\"14\" Margin=\"12,6\"/></SelectorBarItem.Child></SelectorBarItem>"
+           L"<SelectorBarItem x:Name=\"OvertoneTabSettings\"><SelectorBarItem.Child>"
+           L"<TextBlock Text=\"Settings\" FontFamily=\"Segoe UI Variable Text\" FontSize=\"14\" Margin=\"12,6\"/></SelectorBarItem.Child></SelectorBarItem></SelectorBar>"
+           // ---- Themes tab
+           L"<StackPanel x:Name=\"OvertoneThemesTab\">"
+           L"<TextBlock FontSize=\"14\" Opacity=\"0.65\" Margin=\"0,0,0,26\" TextWrapping=\"Wrap\" "
            L"Text=\"Restyle Apple Music. Pick a theme and it applies instantly; turning Overtone off puts everything back.\"/>"
            L"<TextBlock Text=\"Overtone themes\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,0,0,14\"/>"
            L"<VariableSizedWrapGrid x:Name=\"OvertoneCards\" Orientation=\"Horizontal\"/>"
            L"<TextBlock Text=\"Original\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,14,0,14\"/>"
            L"<VariableSizedWrapGrid x:Name=\"OvertoneOriginal\" Orientation=\"Horizontal\"/>"
-           L"<TextBlock Text=\"Playback\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,14,0,10\"/>"
-           L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\">"
+           L"<TextBlock Text=\"Make your own\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,14,0,8\"/>"
+           L"<TextBlock FontSize=\"14\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,14\" "
+           L"Text=\"Themes are .css files in Overtone's themes folder. Copy one, change the colors, save, and it updates live.\"/>"
+           L"<Button x:Name=\"OvertoneFolder\" Content=\"Open themes folder\" CornerRadius=\"8\" Padding=\"14,7\"/>"
+           L"</StackPanel>"
+           // ---- Settings tab
+           L"<StackPanel x:Name=\"OvertoneSettingsTab\" Visibility=\"Collapsed\" Spacing=\"6\" MaxWidth=\"720\" HorizontalAlignment=\"Left\">"
+           L"<TextBlock Text=\"Smart Shuffle\" FontSize=\"20\" FontWeight=\"SemiBold\"/>"
+           L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,8\" Text=\"Shuffles your queue and mixes in "
+           L"songs from your own library, like Spotify's Smart Shuffle. A dot under the sparkle button marks them; turning it off "
+           L"removes them again.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneSmart\" Header=\"Smart Shuffle\"/>"
+           L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\" Margin=\"0,6,0,0\">"
+           L"<ComboBox x:Name=\"OvertoneEvery\" Header=\"Mix in a song\" MinWidth=\"190\">"
+           L"<ComboBoxItem Content=\"After every 2 songs\" Tag=\"2\"/><ComboBoxItem Content=\"After every 3 songs\" Tag=\"3\"/>"
+           L"<ComboBoxItem Content=\"After every 4 songs\" Tag=\"4\"/><ComboBoxItem Content=\"After every 5 songs\" Tag=\"5\"/></ComboBox>"
+           L"<ToggleSwitch x:Name=\"OvertoneArtist\" Header=\"Favour the artist that is playing\"/>"
+           L"</StackPanel>"
+           L"<TextBlock Text=\"Playback\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
+           L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\">"
            L"<ComboBox x:Name=\"OvertoneSleep\" Header=\"Sleep timer\" MinWidth=\"150\">"
            L"<ComboBoxItem Content=\"Off\" Tag=\"0\"/><ComboBoxItem Content=\"15 minutes\" Tag=\"15\"/>"
            L"<ComboBoxItem Content=\"30 minutes\" Tag=\"30\"/><ComboBoxItem Content=\"45 minutes\" Tag=\"45\"/>"
@@ -466,34 +573,60 @@ std::wstring PageXaml() {
            L"<ComboBoxItem Content=\"0.75x\" Tag=\"0.75\"/><ComboBoxItem Content=\"1x\" Tag=\"1\"/>"
            L"<ComboBoxItem Content=\"1.25x\" Tag=\"1.25\"/><ComboBoxItem Content=\"1.5x\" Tag=\"1.5\"/></ComboBox>"
            L"</StackPanel>"
-           L"<TextBlock FontSize=\"13\" Opacity=\"0.6\" TextWrapping=\"Wrap\" Margin=\"0,8,0,0\" Text=\"Smart Shuffle mixes one of "
-           L"Apple Music's own Autoplay picks in after every three songs; a dot under the sparkle button marks them. Turning it "
-           L"off removes them again.\"/>"
-           L"<TextBlock Text=\"Make your own\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,14,0,8\"/>"
-           L"<TextBlock FontSize=\"14\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,14\" "
-           L"Text=\"Themes are .css files in Documents\\Overtone\\themes. Copy one, change the colors, save, and it updates live.\"/>"
+           L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" Margin=\"0,6,0,0\" Text=\"The sleep timer fades the music out over its last 30 seconds.\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneGenreEq\" Header=\"Genre equalizer: switch the EQ preset to match each song's genre\"/>"
+           L"<TextBlock Text=\"Overtone\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
+           L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,10\" Text=\"Turning Overtone off puts "
+           L"Apple Music back exactly as it was, until you run overtone.exe again.\"/>"
            L"<StackPanel Orientation=\"Horizontal\" Spacing=\"10\">"
-           L"<Button x:Name=\"OvertoneFolder\" Content=\"Open themes folder\" CornerRadius=\"8\" Padding=\"14,7\"/>"
+           L"<Button x:Name=\"OvertoneFolder2\" Content=\"Open themes folder\" CornerRadius=\"8\" Padding=\"14,7\"/>"
            L"<Button x:Name=\"OvertoneOff\" Content=\"Turn off Overtone\" CornerRadius=\"8\" Padding=\"14,7\"/>"
-           L"</StackPanel></StackPanel></ScrollViewer></Grid>");
+           L"</StackPanel></StackPanel>"
+           L"</StackPanel></ScrollViewer></Grid>");
+}
+
+// Fades an element in and slides it up a little, on the compositor (no layout work, so it stays smooth).
+void AnimateIn(const mux::UIElement& element, float rise = 14.0f) {
+    try {
+        auto visual = mux::Hosting::ElementCompositionPreview::GetElementVisual(element);
+        auto compositor = visual.Compositor();
+        mux::Hosting::ElementCompositionPreview::SetIsTranslationEnabled(element, true);
+        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f}, {0.2f, 1.0f});
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0.0f, 0.0f);
+        fade.InsertKeyFrame(1.0f, 1.0f, ease);
+        fade.Duration(std::chrono::milliseconds(260));
+        auto slide = compositor.CreateVector3KeyFrameAnimation();
+        slide.InsertKeyFrame(0.0f, {0.0f, rise, 0.0f});
+        slide.InsertKeyFrame(1.0f, {0.0f, 0.0f, 0.0f}, ease);
+        slide.Duration(std::chrono::milliseconds(320));
+        visual.StartAnimation(L"Opacity", fade);
+        visual.StartAnimation(L"Translation", slide);
+    } catch (...) {
+    }
 }
 
 // A theme card: a miniature Apple Music window drawn in the theme's own colors, then its name.
 std::wstring CardXaml(const std::wstring& title, const std::wstring& desc, bool active, bool glass) {
-    return std::wstring(L"<Button " OT_XMLNS L"x:Name=\"OvertoneCard\" Width=\"228\" Height=\"292\" Padding=\"0\" Margin=\"0,0,16,16\" "
-           L"CornerRadius=\"12\" BorderThickness=\"1\" BorderBrush=\"#1FFFFFFF\" Background=\"#0DFFFFFF\" "
+    // Our own template: the theme's (and Apple's) button styling never reaches the card.
+    return std::wstring(L"<Button " OT_XMLNS L"x:Name=\"OvertoneCard\" Width=\"" OT_CARD_W L"\" Height=\"" OT_CARD_H L"\" Padding=\"0\" "
+           L"BorderThickness=\"1\" BorderBrush=\"#1FFFFFFF\" Background=\"#0AFFFFFF\" "
            L"HorizontalContentAlignment=\"Stretch\" VerticalContentAlignment=\"Stretch\">"
-           L"<Button.Resources><ResourceDictionary>"
-           L"<SolidColorBrush x:Key=\"ButtonBackgroundPointerOver\" Color=\"#17FFFFFF\"/>"
-           L"<SolidColorBrush x:Key=\"ButtonBackgroundPressed\" Color=\"#0AFFFFFF\"/>"
-           L"<SolidColorBrush x:Key=\"ButtonBorderBrushPointerOver\" Color=\"#40FFFFFF\"/>"
-           L"<SolidColorBrush x:Key=\"ButtonBorderBrushPressed\" Color=\"#26FFFFFF\"/>"
-           L"</ResourceDictionary></Button.Resources>"
-           L"<Grid><Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
-           L"<Grid x:Name=\"Desk\" Margin=\"10,10,10,0\" CornerRadius=\"8\">"
-           L"<Grid x:Name=\"Win\" CornerRadius=\"6\" BorderThickness=\"1\" BorderBrush=\"#1AFFFFFF\" Margin=\"") +
-           (glass ? L"10" : L"0") +
-           L"\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"54\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
+           L"<Button.Template><ControlTemplate TargetType=\"Button\">"
+           L"<Grid CornerRadius=\"14\" Background=\"{TemplateBinding Background}\" BorderBrush=\"{TemplateBinding BorderBrush}\" "
+           L"BorderThickness=\"{TemplateBinding BorderThickness}\">"
+           L"<VisualStateManager.VisualStateGroups><VisualStateGroup x:Name=\"CommonStates\"><VisualState x:Name=\"Normal\"/>"
+           L"<VisualState x:Name=\"PointerOver\"><VisualState.Setters><Setter Target=\"Hover.Opacity\" Value=\"1\"/></VisualState.Setters></VisualState>"
+           L"<VisualState x:Name=\"Pressed\"><VisualState.Setters><Setter Target=\"Hover.Opacity\" Value=\"0.4\"/></VisualState.Setters></VisualState>"
+           L"<VisualState x:Name=\"Disabled\"/></VisualStateGroup></VisualStateManager.VisualStateGroups>"
+           L"<ContentPresenter Content=\"{TemplateBinding Content}\" HorizontalContentAlignment=\"Stretch\" VerticalContentAlignment=\"Stretch\"/>"
+           L"<Border x:Name=\"Hover\" CornerRadius=\"13\" Background=\"#12FFFFFF\" Opacity=\"0\" IsHitTestVisible=\"False\"/>"
+           L"</Grid></ControlTemplate></Button.Template>"
+           L"<Grid><Grid.RowDefinitions><RowDefinition Height=\"152\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
+           L"<Grid x:Name=\"Desk\" CornerRadius=\"13,13,0,0\">"
+           L"<Grid x:Name=\"Win\" CornerRadius=\"") + (glass ? L"8\" BorderThickness=\"1\" BorderBrush=\"#26FFFFFF\" Margin=\"14\"" : L"13,13,0,0\"") +
+           L"><Grid.ColumnDefinitions><ColumnDefinition Width=\"54\"/><ColumnDefinition Width=\"*\"/></Grid.ColumnDefinitions>"
            L"<Grid.RowDefinitions><RowDefinition Height=\"24\"/><RowDefinition Height=\"*\"/></Grid.RowDefinitions>"
            L"<Border x:Name=\"Pane\" Grid.RowSpan=\"2\"/>"
            L"<StackPanel Grid.RowSpan=\"2\" Margin=\"8,32,8,0\" Spacing=\"8\">"
@@ -509,7 +642,8 @@ std::wstring CardXaml(const std::wstring& title, const std::wstring& desc, bool 
            L"<Border x:Name=\"T1\" CornerRadius=\"4\"/><Border x:Name=\"T2\" Grid.Column=\"1\" CornerRadius=\"4\"/>"
            L"<Border x:Name=\"T3\" Grid.Row=\"1\" CornerRadius=\"4\"/><Border x:Name=\"T4\" Grid.Row=\"1\" Grid.Column=\"1\" CornerRadius=\"4\"/>"
            L"</Grid></Grid></Grid>"
-           L"<Grid Grid.Row=\"1\" Margin=\"14,10,14,14\" RowSpacing=\"2\">"
+           L"<Border Grid.Row=\"1\" Height=\"1\" VerticalAlignment=\"Top\" Background=\"#14FFFFFF\"/>"
+           L"<Grid Grid.Row=\"1\" Margin=\"14,11,14,12\" RowSpacing=\"3\" VerticalAlignment=\"Top\">"
            L"<Grid.RowDefinitions><RowDefinition Height=\"Auto\"/><RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
            L"<TextBlock x:Name=\"CardTitle\" Text=\"" + XmlEscape(title) +
            L"\" FontSize=\"15\" FontWeight=\"SemiBold\" Margin=\"0,0,64,0\" TextTrimming=\"CharacterEllipsis\"/>"
@@ -574,33 +708,96 @@ muxc::Button MakeCard(const std::wstring& name, const ot::Theme& t, bool active)
     return card;
 }
 
+void SetCardActive(const muxc::Button& card, const muxm::Brush& accent, bool active) {
+    if (!card) return;
+    if (auto badge = Named<muxc::Border>(card, L"Badge")) badge.Visibility(active ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    card.BorderBrush(active && accent ? accent : muxm::SolidColorBrush(Color{0x1F, 255, 255, 255}));
+}
+
+// Builds the card for one placeholder (first time it comes near the screen).
+void BuildCard(UiState::CardSlot& slot, bool active) {
+    if (slot.card || !slot.holder) return;
+    ot::Theme t = ot::ParseTheme(ot::core::ReadTextFile(slot.path.wstring()));
+    slot.accent = VarBrush(t, {L"accent"}, L"#FFFA2D48");
+    slot.card = MakeCard(slot.name, t, active);
+    slot.holder.Children().Append(slot.card);
+    AnimateIn(slot.card, 8.0f);
+}
+
+// Lays out one placeholder per theme the first time, or when the themes folder changes; after that only the
+// "Active" marks are updated, so opening the page and picking a theme stay instant.
 void FillCards(UiState& s) {
     if (!s.page) return;
     auto cards = Named<muxc::Panel>(s.page, L"OvertoneCards");
     auto original = Named<muxc::Panel>(s.page, L"OvertoneOriginal");
     if (!cards || !original) return;
-    cards.Children().Clear();
-    original.Children().Clear();
-
     const std::wstring active = ot::core::ActiveThemeName();
-    std::vector<std::pair<std::wstring, fs::path>> files;  // sorted by title
+
+    std::vector<std::pair<std::wstring, fs::path>> files;  // sorted by name
+    std::wstring signature;
     std::error_code ec;
     for (auto& f : fs::directory_iterator(ot::core::DataDir() + L"\\themes", ec)) {
         if (f.path().extension() != L".css") continue;
         files.emplace_back(Lower(f.path().stem().wstring()), f.path());
     }
     std::sort(files.begin(), files.end());
-    for (auto& [key, path] : files) {
-        ot::Theme t = ot::ParseTheme(ot::core::ReadTextFile(path.wstring()));
-        const std::wstring name = path.stem().wstring();
-        cards.Children().Append(MakeCard(name, t, name == active));
-    }
+    for (auto& [key, path] : files)
+        signature += path.filename().wstring() + L"|" + std::to_wstring(fs::last_write_time(path, ec).time_since_epoch().count()) + L";";
 
-    ot::Theme apple;
-    apple.vars = {{L"title", L"Apple Music"}, {L"desc", L"The original look, untouched"}, {L"bg", L"#FF1C1C1C"},
-                  {L"pane", L"#FF262626"},    {L"bar", L"#FF1C1C1C"},                       {L"card", L"#FF2E2E2E"},
-                  {L"accent", L"#FF0091FF"},  {L"text", L"#FFFFFFFF"}};
-    original.Children().Append(MakeCard(L"none", apple, active == L"none"));
+    if (signature != s.cardsSignature) {
+        for (auto& slot : s.slots)
+            if (slot.holder && slot.token) slot.holder.EffectiveViewportChanged(slot.token);
+        s.slots.clear();
+        cards.Children().Clear();
+        s.cardsSignature = signature;
+        for (auto& [key, path] : files) {
+            UiState::CardSlot slot;
+            slot.name = path.stem().wstring();
+            slot.path = path;
+            slot.holder = Load<muxc::Grid>(L"<Grid " OT_XMLNS L"Width=\"" OT_CARD_W L"\" Height=\"" OT_CARD_H L"\" Margin=\"0,0,16,16\" CornerRadius=\"14\" "
+                                           L"Background=\"#08FFFFFF\"/>");
+            cards.Children().Append(slot.holder);
+            s.slots.push_back(std::move(slot));
+        }
+        for (size_t i = 0; i < s.slots.size(); ++i)
+            s.slots[i].token = s.slots[i].holder.EffectiveViewportChanged([i](mux::FrameworkElement const& sender, auto const& args) {
+                try {
+                    auto& st = State();
+                    if (i >= st.slots.size() || st.slots[i].holder != sender || st.slots[i].card) return;
+                    const auto view = args.EffectiveViewport();
+                    const double h = sender.ActualHeight(), lead = 400;  // build a little before it shows
+                    if (view.Width <= 0 || view.Y > h + lead || view.Y + view.Height < -lead) return;
+                    BuildCard(st.slots[i], st.slots[i].name == ot::core::ActiveThemeName());
+                    sender.EffectiveViewportChanged(st.slots[i].token);
+                    st.slots[i].token = {};
+                } catch (...) {
+                }
+            });
+    }
+    for (auto& slot : s.slots) SetCardActive(slot.card, slot.accent, slot.name == active);
+
+    if (!s.originalCard) {
+        ot::Theme apple;
+        apple.vars = {{L"title", L"Apple Music"}, {L"desc", L"The original look, untouched"}, {L"bg", L"#FF1C1C1C"},
+                      {L"pane", L"#FF262626"},    {L"bar", L"#FF1C1C1C"},                       {L"card", L"#FF2E2E2E"},
+                      {L"accent", L"#FF0091FF"},  {L"text", L"#FFFFFFFF"}};
+        s.originalCard = MakeCard(L"none", apple, active == L"none");
+        s.originalCard.Margin({0, 0, 16, 16});
+        original.Children().Append(s.originalCard);
+    }
+    SetCardActive(s.originalCard, muxm::SolidColorBrush(Color{255, 0, 0x91, 0xFF}), active == L"none");
+}
+
+// Shows one tab of the page (0 = Themes, 1 = Settings).
+void ShowTab(UiState& s, int tab) {
+    if (!s.page) return;
+    auto themes = Named<mux::FrameworkElement>(s.page, L"OvertoneThemesTab");
+    auto settings = Named<mux::FrameworkElement>(s.page, L"OvertoneSettingsTab");
+    if (!themes || !settings) return;
+    themes.Visibility(tab == 0 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    settings.Visibility(tab == 1 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    if (auto title = Named<muxc::TextBlock>(s.page, L"OvertonePageTitle")) title.Text(tab == 0 ? L"Themes" : L"Settings");
+    AnimateIn(tab == 0 ? themes : settings);
 }
 
 // Copies the font and position of Apple's own page title so ours sits exactly where "Home" does.
@@ -630,8 +827,20 @@ void InjectPage(UiState& s) {
         folder.Click([](wf::IInspectable const&, mux::RoutedEventArgs const&) {
             ShellExecuteW(nullptr, L"open", (ot::core::DataDir() + L"\\themes").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         });
+    if (auto folder = Named<muxc::Button>(page, L"OvertoneFolder2"))
+        folder.Click([](wf::IInspectable const&, mux::RoutedEventArgs const&) {
+            ShellExecuteW(nullptr, L"open", (ot::core::DataDir() + L"\\themes").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
     if (auto off = Named<muxc::Button>(page, L"OvertoneOff"))
         off.Click([](wf::IInspectable const&, mux::RoutedEventArgs const&) { ot::core::RequestDetach(); });
+    if (auto tabs = Named<muxc::SelectorBar>(page, L"OvertoneTabs"))
+        tabs.SelectionChanged([](muxc::SelectorBar const& bar, auto&&) {
+            try {
+                auto item = bar.SelectedItem();
+                ShowTab(State(), item && item.Name() == L"OvertoneTabSettings" ? 1 : 0);
+            } catch (...) {
+            }
+        });
     // Playback controls; s.syncing suppresses the events fired while ShowPage mirrors the current state.
     auto tagOf = [](wf::IInspectable const& combo) {
         auto item = combo.as<muxc::ComboBox>().SelectedItem().try_as<muxc::ComboBoxItem>();
@@ -643,7 +852,7 @@ void InjectPage(UiState& s) {
             if (st.syncing) return;
             auto toggle = sender.as<muxc::ToggleSwitch>();
             ot::player::SetSmartShuffle(toggle.IsOn());
-            if (toggle.IsOn() != ot::player::SmartShuffle()) {  // refused (e.g. no Autoplay): show the real state
+            if (toggle.IsOn() != ot::player::SmartShuffle()) {  // refused (e.g. no player yet): show the real state
                 st.syncing = true;
                 toggle.IsOn(ot::player::SmartShuffle());
                 st.syncing = false;
@@ -657,6 +866,22 @@ void InjectPage(UiState& s) {
         speed.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::player::SetSpeed(_wtof(tagOf(sender).c_str()));
         });
+    if (auto every = Named<muxc::ComboBox>(page, L"OvertoneEvery"))
+        every.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::player::SetSmartEvery(_wtoi(tagOf(sender).c_str()));
+        });
+    if (auto artist = Named<muxc::ToggleSwitch>(page, L"OvertoneArtist"))
+        artist.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::player::SetPreferArtist(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
+    if (auto lyrics = Named<muxc::ToggleSwitch>(page, L"OvertoneLyrics"))
+        lyrics.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::extras::SetFloatingLyrics(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
+    if (auto eq = Named<muxc::ToggleSwitch>(page, L"OvertoneGenreEq"))
+        eq.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::extras::SetGenreEq(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
     muxc::Grid::SetRowSpan(page, 16);
     muxc::Grid::SetColumnSpan(page, 16);
     host.Children().Append(page);
@@ -667,6 +892,27 @@ void InjectPage(UiState& s) {
     s.navigatedToken = frame.Navigated([](auto&&, auto&&) { try { HidePage(State()); } catch (...) {} });
     s.invokedToken = s.nav.ItemInvoked([](auto&&, auto&&) { try { HidePage(State()); } catch (...) {} });
     s.selectionToken = s.nav.SelectionChanged([](auto&&, auto&&) { try { HidePage(State()); } catch (...) {} });
+    // Not every sidebar entry raises those (pinned playlists do not), so any click in the sidebar outside our own
+    // row also closes the page, even when Apple already handled it.
+    s.navTapped = winrt::box_value(mux::Input::TappedEventHandler([](wf::IInspectable const&, mux::Input::TappedRoutedEventArgs const& e) {
+        try {
+            auto& st = State();
+            if (!st.pageOpen) return;
+            for (auto at = e.OriginalSource().try_as<mux::DependencyObject>(); at; at = muxm::VisualTreeHelper::GetParent(at))
+                if ((st.row && at == st.row) || (st.page && at == st.page)) return;  // our row, or our page itself
+            HidePage(st);
+        } catch (...) {
+        }
+    }));
+    s.nav.AddHandler(mux::UIElement::TappedEvent(), s.navTapped, true);
+    // And if Apple shows its own page again by itself, ours steps aside.
+    s.frameVisibilityToken = frame.RegisterPropertyChangedCallback(mux::UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+        try {
+            auto& st = State();
+            if (st.pageOpen && st.frame && st.frame.Visibility() == mux::Visibility::Visible) HidePage(st);
+        } catch (...) {
+        }
+    });
 }
 
 void ShowPage(UiState& s) {
@@ -690,6 +936,10 @@ void ShowPage(UiState& s) {
     };
     pick(L"OvertoneSleep", ot::player::SleepMinutes());
     pick(L"OvertoneSpeed", ot::player::Speed());
+    pick(L"OvertoneEvery", ot::player::SmartEvery());
+    if (auto artist = Named<muxc::ToggleSwitch>(s.page, L"OvertoneArtist")) artist.IsOn(ot::player::PreferArtist());
+    if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
+    if (auto eq = Named<muxc::ToggleSwitch>(s.page, L"OvertoneGenreEq")) eq.IsOn(ot::extras::GenreEq());
     s.syncing = false;
     s.frameLocal = s.frame.ReadLocalValue(mux::UIElement::VisibilityProperty());
     s.frame.Visibility(mux::Visibility::Collapsed);
@@ -703,12 +953,13 @@ void ShowPage(UiState& s) {
             }
     s.pageOpen = true;
     SetRowVisual(s);
+    if (auto body = Named<mux::UIElement>(s.page, L"OvertonePageBody")) AnimateIn(body);
     Write(L"Themes page opened");
 }
 
 void HidePage(UiState& s) {
     if (!s.pageOpen) return;
-    s.pageOpen = false;
+    s.pageOpen = false;  // first: restoring the frame below calls back into here
     if (s.page) s.page.Visibility(mux::Visibility::Collapsed);
     if (s.frame) RestoreLocal(s.frame, mux::UIElement::VisibilityProperty(), s.frameLocal);
     if (s.hiddenIndicator) RestoreLocal(s.hiddenIndicator, mux::UIElement::VisibilityProperty(), s.indicatorLocal);
@@ -722,6 +973,10 @@ void EjectPage(UiState& s) {
     if (s.frame && s.navigatedToken) s.frame.Navigated(s.navigatedToken);
     if (s.nav && s.invokedToken) s.nav.ItemInvoked(s.invokedToken);
     if (s.nav && s.selectionToken) s.nav.SelectionChanged(s.selectionToken);
+    if (s.nav && s.navTapped) s.nav.RemoveHandler(mux::UIElement::TappedEvent(), s.navTapped);
+    if (s.frame && s.frameVisibilityToken) s.frame.UnregisterPropertyChangedCallback(mux::UIElement::VisibilityProperty(), s.frameVisibilityToken);
+    s.navTapped = nullptr;
+    s.frameVisibilityToken = 0;
     if (s.page && s.pageHost) {
         uint32_t idx = 0;
         if (s.pageHost.Children().IndexOf(s.page, idx)) s.pageHost.Children().RemoveAt(idx);
@@ -729,6 +984,9 @@ void EjectPage(UiState& s) {
     s.page = nullptr;
     s.pageHost = nullptr;
     s.frame = nullptr;
+    s.slots.clear();
+    s.cardsSignature.clear();
+    s.originalCard = nullptr;
     s.navigatedToken = s.invokedToken = s.selectionToken = {};
 }
 
@@ -914,7 +1172,7 @@ muxc::Image LcdArtwork(UiState& s) {
     return lcd ? FindNamed(lcd, L"StaticArtwork").try_as<muxc::Image>() : nullptr;
 }
 
-// Average colour of the cover, darkened (Ampify's "dark colour"), as the glass tint.
+// Average colour of the cover, darkened, as the glass tint.
 winrt::fire_and_forget SampleTint(muxc::Image cover) {
     try {
         muxm::Imaging::RenderTargetBitmap bitmap;
@@ -1092,11 +1350,35 @@ void OnElementRemoved(InstanceHandle h) {
         state = it->second;  // never freed, so safe to use after unlocking (EjectPage's handlers call State())
     }
     UiState& s = *state;
-    if (h == s.navHandle) {  // the sidebar went away: put Apple's pieces back in case it returns
-        try { EjectPage(s); } catch (...) {}
-        try { EjectRow(s); } catch (...) {}
+    if (h == s.navHandle) {
+        // The sidebar went away, normally because Apple Music is closing. Only forget our pieces: editing a UI that
+        // is being torn down hung Apple Music's shutdown.
+        if (s.artTimer) s.artTimer.Stop();  // nothing left to refresh
         s.nav = nullptr;
         s.navHandle = 0;
+        s.row = s.rowPlate = nullptr;
+        s.rowIndicator = nullptr;
+        s.rowIconBox = nullptr;
+        s.rowIcon = nullptr;
+        s.rowLabel = nullptr;
+        s.menuScroller = nullptr;
+        s.menuRepeater = nullptr;
+        s.menuHost = nullptr;
+        s.gapItem = nullptr;
+        s.gapLocal = nullptr;
+        s.repeaterSizeToken = {};
+        s.page = nullptr;
+        s.pageHost = nullptr;
+        s.frame = nullptr;
+        s.slots.clear();
+        s.cardsSignature.clear();
+        s.originalCard = nullptr;
+        s.frameLocal = s.indicatorLocal = nullptr;
+        s.hiddenIndicator = nullptr;
+        s.navigatedToken = s.invokedToken = s.selectionToken = {};
+        s.navTapped = nullptr;
+        s.frameVisibilityToken = 0;
+        s.pageOpen = false;
     }
     s.sources.erase(std::remove_if(s.sources.begin(), s.sources.end(), [h](auto& x) { return x.handle == h; }),
                     s.sources.end());
@@ -1107,6 +1389,9 @@ void ApplyTheme(const Theme& theme) {
     try {
         InjectRow(s);
         TintRowIcon(s, theme);
+        // the floating lyrics window wears the sidebar's colours (none: Apple Music's own look, plain frosted glass)
+        ot::extras::SetLyricsLook(theme.Var(L"pane").empty() && theme.Var(L"bg").empty() ? nullptr : VarBrush(theme, {L"pane", L"bg"}, L"#FF262626"),
+                                  theme.Var(L"text").empty() ? nullptr : VarBrush(theme, {L"text"}, L"#FFFFFFFF"));
         PlaceRow(s);
         if (s.pageOpen) FillCards(s);
         if (s.nav) ot::player::Attach(s.nav, theme.Var(L"accent"));
@@ -1177,6 +1462,16 @@ std::wstring Describe(InstanceHandle h, const std::wstring& type) {
         else if (auto presenter = fe.try_as<muxc::ContentPresenter>()) bg = presenter.Background();
         else if (auto shape = fe.try_as<muxs::Shape>()) bg = shape.Fill();
         if (bg) out += L" bg=" + BrushText(bg);
+        // Borders draw lines that are easy to mistake for something else; show them too.
+        mux::Thickness bt{};
+        muxm::Brush bb{nullptr};
+        if (auto grid = fe.try_as<muxc::Grid>()) bt = grid.BorderThickness(), bb = grid.BorderBrush();
+        else if (auto border = fe.try_as<muxc::Border>()) bt = border.BorderThickness(), bb = border.BorderBrush();
+        else if (auto control = fe.try_as<muxc::Control>()) bt = control.BorderThickness(), bb = control.BorderBrush();
+        if (bb && (bt.Left > 0 || bt.Top > 0 || bt.Right > 0 || bt.Bottom > 0)) {
+            swprintf_s(buf, L" border=%g,%g,%g,%g ", bt.Left, bt.Top, bt.Right, bt.Bottom);
+            out += buf + BrushText(bb);
+        }
         if (fe.Opacity() < 1.0) { swprintf_s(buf, L" opacity=%.2f", fe.Opacity()); out += buf; }
         return out;
     } catch (...) {

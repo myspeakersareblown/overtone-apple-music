@@ -1,7 +1,7 @@
 /* ==========================================================================
    Liquid Glass
    --------------------------------------------------------------------------
-   Liquid glass in the style of Ampify's Glass theme. The window itself is
+   Liquid glass. The window itself is
    see-through, so your desktop shows around and between the panes; the
    sidebar, the pages, the lyrics pane and a capsule for the player bar float as
    glass panes, tinted by the colours of the song that is playing, each with a rim of light: bright at the top-left
@@ -25,7 +25,7 @@
 @subtext: #FFA8B6D6;
 @icon:    #F2FFFFFF;
 @accent:  #FF4FD1FF;
-@heading: #FFFFFFFF;
+@heading: #FFFAFCFF;
 
 /* ---- text ---- */
 TextBlock                   { Foreground: @text; }
@@ -66,3 +66,12 @@ Grid#LCD              { Background: transparent; }
 #TransportControl AppBarButton > Grid#Root { CornerRadius: 20; }
 #TransportControl FontIcon        { Foreground: @text; }
 #NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+
+/* ---- sliders (volume): the theme accent instead of the Windows one ---- */
+Slider                          { Foreground: @accent; }
+Rectangle#HorizontalDecreaseRect { Fill: @accent; }
+Thumb#HorizontalThumb           { Background: @accent; }
+Ellipse#SliderInnerThumb        { Fill: @accent; }
+
+/* the lyrics / queue pane starts below the floating player bar instead of running under it */
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Margin: 0,84,0,0; }

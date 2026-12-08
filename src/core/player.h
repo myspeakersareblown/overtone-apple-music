@@ -20,6 +20,12 @@ void Detach();
 
 bool SmartShuffle();
 void SetSmartShuffle(bool on);
+// How often Smart Shuffle mixes in a library song (every n songs, 2-5) and whether it favours the artist
+// that is playing. Saved in overtone.ini.
+int SmartEvery();
+void SetSmartEvery(int songs);
+bool PreferArtist();
+void SetPreferArtist(bool on);
 void SetSleepTimer(int minutes);  // 0 = off
 int SleepMinutes();
 void SetSpeed(double rate);

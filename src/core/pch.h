@@ -22,6 +22,7 @@
 #include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
+#include <winrt/Microsoft.UI.Windowing.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
@@ -33,6 +34,7 @@
 #include <winrt/Microsoft.UI.Xaml.Navigation.h>
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 // Apple Music's own player (private API, projected from the installed app's metadata).
+#include <winrt/AMP.Core.h>
 #include <winrt/AMP.Services.h>
 #include <winrt/AMP.Services.CommonModels.h>
 #include <winrt/AMP.UI.Views.h>
@@ -46,4 +48,5 @@
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <thread>
 #include <vector>

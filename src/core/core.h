@@ -17,6 +17,7 @@ std::wstring ReadTextFile(const std::wstring& path);
 std::wstring IniValue(const std::wstring& key, const std::wstring& fallback);
 std::wstring ActiveThemeName();
 void SetActiveTheme(const std::wstring& name);  // writes overtone.ini and reloads
+void SetIniValue(const std::wstring& key, const std::wstring& value);  // other overtone.ini settings
 void RequestDetach();                           // same as `overtone detach`
 
 }  // namespace ot::core

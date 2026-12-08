@@ -4,8 +4,8 @@
    Light frosted glass with dark ink. Desktop acrylic behind the window, all
    of Apple Music's opaque painters cleared, then pale icy-white layers: a
    60% frost over the whole window, a little more behind the pages, slightly
-   brighter sidebar and player bar, and near-white pills with a white top
-   rim. Text and icons are deep slate, selection is frost blue.
+   brighter sidebar and player bar, and near-white pills with a soft white
+   top rim. Text and icons are deep slate, selection is frost blue.
    The frost is fairly dense on purpose: in dark mode the acrylic underneath
    is dark, and thinner layers turn gray instead of pale.
    Apple Music draws its icons and search text white for its dark look, so
@@ -27,9 +27,9 @@
 @subtext:  #FF4A5568;                                /* secondary text */
 @icon:     #FF34548A;                                /* sidebar icons, Themes row icon */
 @accent:   #FF2F7BF5;                                /* selection bar, app name */
-@edge:     linear(180, #FFFFFFFF, #401B2433);        /* white top rim fading to a slate line */
+@edge:     linear(180, #CCFFFFFF, #331B2433);        /* soft white top rim fading to a slate line */
 @heading:  #FF0F1724;                                /* page and card titles */
-@hairline: #291B2433;                                /* pane separators */
+@hairline: #241B2433;                                /* pane separators, player bar outline */
 @veil:     linear(180, #66F7F9FC, #80F2F5FA);        /* extra frost behind page text */
 @float:    acrylic(#FFF2F5FA, 0.8, 0.9, #F7F2F5FA);  /* lyrics/queue pane: in-app blur over the page */
 @popup:    #F7F7F9FC;                                /* menus and tooltips */
@@ -41,9 +41,13 @@ FontIcon, SymbolIcon        { Foreground: @text; }
 TextBlock#TitleTextBlock    { Foreground: @heading; }
 TextBlock#SubtitleTextBlock { Foreground: @subtext; }
 
+/* display cut of Segoe UI Variable for titles and the app name; icon glyphs keep their icon font */
+TextBlock#TitleTextBlock, TextBlock#AppName { FontFamily: Segoe UI Variable Display; }
+
 /* ---- window and pages: everything clear except @bg (window) and @veil (pages) ---- */
 ContentPresenter#ClientAreaPresenter { Background: transparent; }
 Grid#PageRoot { Background: @bg; }
+NavigationView#NavView > Grid#RootGrid { Background: transparent; }
 SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @veil; }
 ContentPage        { Background: transparent; }
 Frame#ContentFrame { Background: transparent; }
@@ -56,13 +60,16 @@ SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush:
 TextBlock#AppName                              { Foreground: @accent; }
 #MainSidebar FontIcon                          { Foreground: @icon; }
 Rectangle#SelectionIndicator                   { Fill: @accent; }
-#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
 #AutoSuggestArea TextBox                       { Foreground: @text; }
 #AutoSuggestArea FontIcon, #AutoSuggestArea SymbolIcon { Foreground: @subtext; }
 
-/* ---- player bar ---- */
-Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 0,0,0,1; }
-NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+/* ---- player bar: a rounded slab of frost, clear of the window buttons ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 1; CornerRadius: 18; Margin: 7,10,150,0; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#TransportControl AppBarButton, #TransportControl ToggleButton,
+#NowPlayingToggleButtons ToggleButton, #NowPlayingToggleButtons Button { CornerRadius: 20; }
+#TransportControl AppBarButton > Grid#Root { CornerRadius: 20; }
 #TransportControl FontIcon        { Foreground: @text; }
 #NowPlayingToggleButtons FontIcon { Foreground: @icon; }
 
@@ -72,3 +79,15 @@ SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @float; BorderBr
 
 /* ---- popups (Apple Music's menus are dark; the ink above would vanish on them) ---- */
 MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @popup; BorderBrush: @hairline; }
+
+/* ---- sliders (volume): the theme accent instead of the Windows one ---- */
+Slider                          { Foreground: @accent; }
+Rectangle#HorizontalDecreaseRect { Fill: @accent; }
+Thumb#HorizontalThumb           { Background: @accent; }
+Ellipse#SliderInnerThumb        { Fill: @accent; }
+
+/* Apple's grey band behind the page header (search and sort buttons) */
+AMP.UI.Controls.BackDrop { Opacity: 0; }
+
+/* the lyrics / queue pane starts below the floating player bar instead of running under it */
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Margin: 0,84,0,0; }

@@ -20,7 +20,8 @@
 @subtext: #FF9DB09A;                          /* secondary text */
 @icon:    #FF8DB36A;                          /* sidebar icons, Themes row icon */
 @accent:  #FFA3C25A;                          /* selection bar, app name */
-@edge:    #40A3C25A;                          /* hairlines and borders */
+@edge:    #40A3C25A;                          /* borders on the now-playing display and search box */
+@hairline: #26A3C25A;                         /* pane separators, player bar outline */
 @heading: #FFF2F5EC;                          /* page and card titles */
 
 /* ---- text (first, so the named rules below win) ---- */
@@ -28,8 +29,12 @@ TextBlock                   { Foreground: @text; }
 TextBlock#TitleTextBlock    { Foreground: @heading; }
 TextBlock#SubtitleTextBlock { Foreground: @subtext; }
 
+/* display cut of Segoe UI Variable for titles and the app name; icon glyphs keep their icon font */
+TextBlock#TitleTextBlock, TextBlock#AppName { FontFamily: Segoe UI Variable Display; }
+
 /* ---- window and pages ---- */
 Grid#PageRoot { Background: @bg; }
+NavigationView#NavView > Grid#RootGrid { Background: transparent; }
 /* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
 SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
 ContentPage        { Background: @bg; }
@@ -40,18 +45,33 @@ Grid#OvertonePage  { Background: @bg; }
 
 /* ---- sidebar ---- */
 SplitView#RootSplitView                        { PaneBackground: @pane; }
-SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 0,0,1,0; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 0,0,1,0; }
 TextBlock#AppName                              { Foreground: @accent; }
 #MainSidebar FontIcon                          { Foreground: @icon; }
 Rectangle#SelectionIndicator                   { Fill: @accent; }
-#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
 
-/* ---- player bar ---- */
-Grid#TransportBar                 { Background: @bar; BorderBrush: @edge; BorderThickness: 0,0,0,1; }
-NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
+/* ---- player bar: a rounded slab floating on the page, clear of the window buttons ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 1; CornerRadius: 18; Margin: 7,10,150,0; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
+#TransportControl AppBarButton, #TransportControl ToggleButton,
+#NowPlayingToggleButtons ToggleButton, #NowPlayingToggleButtons Button { CornerRadius: 20; }
+#TransportControl AppBarButton > Grid#Root { CornerRadius: 20; }
 #TransportControl FontIcon        { Foreground: @text; }
 #NowPlayingToggleButtons FontIcon { Foreground: @icon; }
 
 /* ---- lyrics / queue pane (right side) ---- */
 SplitView#ContentSplitView                        { PaneBackground: @pane; }
-SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @edge; BorderThickness: 1,0,0,0; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 1,0,0,0; }
+
+/* ---- sliders (volume): the theme accent instead of the Windows one ---- */
+Slider                          { Foreground: @accent; }
+Rectangle#HorizontalDecreaseRect { Fill: @accent; }
+Thumb#HorizontalThumb           { Background: @accent; }
+Ellipse#SliderInnerThumb        { Fill: @accent; }
+
+/* Apple's grey band behind the page header (search and sort buttons) */
+AMP.UI.Controls.BackDrop { Opacity: 0; }
+
+/* the lyrics / queue pane starts below the floating player bar instead of running under it */
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Margin: 0,84,0,0; }

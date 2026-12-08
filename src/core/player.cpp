@@ -1,13 +1,18 @@
 // Overtone playback features on Apple Music's own player (AMP.Services.Player / PlayQueue, a private WinRT
 // API projected from the installed app's metadata):
-//   - Smart Shuffle: one of Apple's own Autoplay picks after every three songs, marked with a dot
+//   - Smart Shuffle: a song from the user's own library after every three songs, marked with a dot
 //   - sleep timer and playback speed
 // Every call is guarded: if Apple changes these interfaces the feature logs it and switches itself off.
 #include "pch.h"
 
 #include "core.h"
+#include "extras.h"
 #include "log.h"
+#include "library.h"
 #include "player.h"
+
+#include <random>
+
 
 namespace amp = winrt::AMP::Services;
 namespace ampm = winrt::AMP::Services::CommonModels;
@@ -21,7 +26,6 @@ using ot::log::Write;
 
 namespace {
 
-constexpr int kEvery = 3;       // like Spotify: one recommendation after every three songs
 constexpr size_t kLookahead = 12;  // only arrange the next dozen songs
 
 // Four-point sparkle with a small companion star, 20x20 grid.
@@ -32,7 +36,7 @@ constexpr wchar_t kSparkle[] =
 
 struct Queue {
     uint64_t current = 0;
-    std::vector<uint64_t> main, autoplay;
+    std::vector<uint64_t> next;  // what plays after the current song: "Playing Next" first, then the rest
 };
 
 struct State {
@@ -43,17 +47,30 @@ struct State {
     muxc::PathIcon icon{nullptr};
     mux::Shapes::Ellipse dot{nullptr};
     Color accent{255, 250, 45, 72};
-    bool smart = false, busy = false, autoplayWasOn = true, shuffleWasOn = true;
-    std::set<uint64_t> ours;  // queue items Smart Shuffle moved in
-    uint64_t verify = 0;      // last moved item, checked on the next queue change
-    int verifyWaits = 0;      // queue changes seen while `verify` was still in Autoplay
+    bool smart = false, busy = false, shuffleWasOn = true;
+    int every = 3;              // a library song after every `every` songs (Settings)
+    bool preferArtist = true;   // favour the artist that is playing (Settings)
+    std::vector<ot::library::Song> songs;  // the library, loaded when Smart Shuffle turns on
+    bool loading = false;
+    ULONGLONG loadFailedAt = 0;  // when the last library load came back empty
+    std::set<uint64_t> used;  // library songs already mixed in this time (by persistent id)
+    std::set<uint64_t> ours;  // queue items Smart Shuffle added
+    uint64_t pendingAfter = 0;            // the last song was queued after this item...
+    std::vector<uint64_t> pendingBefore;  // ...into a queue that held these
+    int pendingWaits = 0;
+    ampm::PlayQueueViewModel queueModel{nullptr};  // our own Up Next model, from Attach until Detach
+    winrt::event_token queueModelToken{};
     amp::PlayQueue queue{nullptr};    // the queue subscribed to, from Attach until Detach
     winrt::event_token queueToken{};  // its EnginePlayQueueChanged
     mud::DispatcherQueueTimer sleepTimer{nullptr};
     int sleepMinutes = 0;
+    mud::DispatcherQueueTimer fadeTimer{nullptr};  // the sleep timer's last 30 seconds: volume down, then pause
+    int fadeStep = 0;
+    double fadeFrom = -1;  // the volume before the fade, -1 = not fading
     double originalRate = 0;  // 0 = never changed
 };
-State g;  // touched only on the owning UI thread
+// Never destroyed: it holds Apple Music objects, which must not be released while the process exits.
+State& g = *new State();  // touched only on the owning UI thread
 
 bool WrongThread() { return g.thread && g.thread != GetCurrentThreadId(); }
 
@@ -65,6 +82,7 @@ Queue ReadQueue() {
     Queue q;
     auto pq = amp::PlayQueue::Current();
     if (!pq) return q;
+    std::vector<uint64_t> manual, main;
     for (auto const& model : pq.Sections()) {
         auto section = model.try_as<amp::IPlayQueueSection>();
         auto container = model.try_as<ampm::IComponentModelContainer>();
@@ -75,8 +93,21 @@ Queue ReadQueue() {
             if (!item) continue;
             const uint64_t id = item.PlayQueueItemID();
             if (kind == amp::PlayQueueSectionKind::CurrentlyPlaying) q.current = id;
-            else if (kind == amp::PlayQueueSectionKind::NextMain) q.main.push_back(id);
-            else if (kind == amp::PlayQueueSectionKind::NextAutoPlay) q.autoplay.push_back(id);
+            else if (kind == amp::PlayQueueSectionKind::NextManuallyAdded) manual.push_back(id);
+            else if (kind == amp::PlayQueueSectionKind::NextMain) main.push_back(id);
+        }
+    }
+    q.next = std::move(manual);
+    q.next.insert(q.next.end(), main.begin(), main.end());
+    if (q.next.empty() && g.queueModel) {  // the engine's sections can be empty; the Up Next model is not
+        try {
+            for (auto list : {g.queueModel.QueuedItemsOther(), g.queueModel.QueuedItems()})
+                for (uint32_t i = 0; list && i < list.Size(); ++i)
+                    if (const uint64_t id = g.queueModel.GetPlayQueueItemIDFromComponentModel(list.GetAt(i))) q.next.push_back(id);
+            if (!q.current)
+                if (auto player = amp::Player::Current())
+                    if (auto now = player.NowPlayingItem()) q.current = now.PlayQueueItemID();
+        } catch (...) {
         }
     }
     return q;
@@ -84,109 +115,143 @@ Queue ReadQueue() {
 
 bool Contains(const std::vector<uint64_t>& v, uint64_t id) { return std::find(v.begin(), v.end(), id) != v.end(); }
 
-struct Move {
-    uint64_t pick = 0, after = 0;  // pick == 0: nothing to do
-};
-
-// Where the next recommendation goes: after every kEvery songs (the current one counts), using the first
-// Autoplay pick not already placed. Pure, so `overtone selftest` can check it.
-Move NextMove(uint64_t current, const std::vector<uint64_t>& main, const std::vector<uint64_t>& autoplay,
-              const std::set<uint64_t>& ours) {
+// Which queue item the next library song goes after: every `every` songs (the current one counts), never next
+// to one we already added. 0 = nothing to do yet. Pure, so `overtone selftest` can check it.
+uint64_t NextSlot(uint64_t current, const std::vector<uint64_t>& next, const std::set<uint64_t>& ours, int every) {
     int run = ours.count(current) ? 0 : 1;
-    const size_t n = std::min(main.size(), kLookahead);
+    const size_t n = std::min(next.size(), kLookahead);
     for (size_t i = 0; i < n; ++i) {
-        if (ours.count(main[i])) { run = 0; continue; }
-        if (++run < kEvery) continue;
-        if (i + 1 < main.size() && ours.count(main[i + 1])) { run = 0; continue; }
-        for (uint64_t a : autoplay)
-            if (!ours.count(a)) return {a, main[i]};
-        return {};
+        if (ours.count(next[i])) { run = 0; continue; }
+        if (++run < every) continue;
+        if (i + 1 < next.size() && ours.count(next[i + 1])) { run = 0; continue; }
+        return next[i];
     }
-    return {};
+    return 0;
 }
 
-bool NextMoveSelfCheck() {
+bool NextSlotSelfCheck() {
     const std::set<uint64_t> none, placed{9};
-    const Move a = NextMove(1, {2, 3, 4, 5}, {9}, none);             // 1,2,3 then a pick
-    const Move b = NextMove(1, {2, 3, 9, 4, 5, 6, 7}, {9, 8}, placed);  // next gap after 4,5,6
-    const Move c = NextMove(1, {2}, {9}, none);                      // too few songs
-    const Move d = NextMove(1, {2, 3, 4}, {}, none);                 // no Autoplay picks
-    return a.pick == 9 && a.after == 3 && b.pick == 8 && b.after == 6 && !c.pick && !d.pick;
+    return NextSlot(1, {2, 3, 4, 5}, none, 3) == 3 &&           // 1, 2, 3, then a song
+           NextSlot(1, {2, 3, 9, 4, 5, 6, 7}, placed, 3) == 6 &&  // the next gap after 4, 5, 6
+           NextSlot(1, {2}, none, 3) == 0 &&                    // too few songs
+           NextSlot(9, {2, 3, 4}, placed, 3) == 4 &&            // the current song was ours: count from 0
+           NextSlot(1, {2, 3, 4, 5}, none, 2) == 2;             // every second song
+}
+
+// A library song not mixed in yet, favouring the artist that is playing. nullptr when the library is empty.
+const ot::library::Song* PickSong(const std::wstring& artist) {
+    if (g.songs.empty()) return nullptr;
+    if (g.used.size() >= g.songs.size()) g.used.clear();  // everything has had a turn
+    static std::mt19937 rng{std::random_device{}()};
+    std::vector<const ot::library::Song*> fresh, sameArtist;
+    for (const auto& song : g.songs) {
+        if (g.used.count(song.pid)) continue;
+        fresh.push_back(&song);
+        if (!artist.empty() && _wcsicmp(song.artist.c_str(), artist.c_str()) == 0) sameArtist.push_back(&song);
+    }
+    const auto& pool = g.preferArtist && !sameArtist.empty() && rng() % 2 ? sameArtist : fresh;
+    return pool[rng() % pool.size()];
 }
 
 void UpdateButton(uint64_t current) {
     if (!g.button) return;
     g.icon.Foreground(muxm::SolidColorBrush(g.smart ? g.accent : Color{0xB3, 255, 255, 255}));
     g.dot.Fill(muxm::SolidColorBrush(g.accent));
-    const bool recommended = g.smart && current && g.ours.count(current);
-    g.dot.Visibility(recommended ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-    muxc::ToolTipService::SetToolTip(g.button, winrt::box_value(recommended ? L"Smart Shuffle: recommended by Apple Music"
-                                                              : g.smart       ? L"Smart Shuffle is on"
-                                                                              : L"Smart Shuffle"));
+    const bool ours = g.smart && current && g.ours.count(current);
+    g.dot.Visibility(ours ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+    muxc::ToolTipService::SetToolTip(g.button, winrt::box_value(ours      ? L"Smart Shuffle: mixed in from your library"
+                                                              : g.smart ? L"Smart Shuffle is on"
+                                                                        : L"Smart Shuffle"));
+}
+
+void Arrange();
+
+void LoadSongs() {
+    if (g.loading) return;
+    if (g.loadFailedAt && GetTickCount64() - g.loadFailedAt < 30000) return;  // don't hammer the engine
+    if (!ot::library::Connected()) {  // picked up the next time Apple Music talks to its library
+        static bool logged = false;
+        if (!logged) logged = true, Write(L"smart shuffle: waiting for Apple Music's library connection");
+        return;
+    }
+    g.loading = true;
+    ot::library::FetchSongs([](std::vector<ot::library::Song> songs) {
+        if (!g.dispatcher) return;
+        g.dispatcher.TryEnqueue([songs = std::move(songs)]() mutable {
+          try {
+            g.loading = false;
+            g.songs = std::move(songs);
+            g.loadFailedAt = g.songs.empty() ? GetTickCount64() : 0;
+            Write(L"smart shuffle: %zu song(s) in the library%s", g.songs.size(), g.songs.empty() ? L"; trying again in 30 s" : L"");
+            if (!g.songs.empty()) Arrange();
+          } catch (...) {
+            g.loading = false;
+          }
+        });
+    });
 }
 
 void Arrange() {
     if (!g.smart || g.busy) return;
     try {
+        auto player = amp::Player::Current();
+        if (!player) return;
         const Queue q = ReadQueue();
-        if (g.verify) {  // the last move must show up in the main queue under the same id
-            if (Contains(q.main, g.verify) || q.current == g.verify) {
-                g.verify = 0;
-            } else if (Contains(q.autoplay, g.verify) && ++g.verifyWaits < 2) {
-                return;  // give Apple one queue update to apply it
+        if (g.pendingAfter) {  // find the song Apple just queued: new, right after where we put it
+            uint64_t added = 0;
+            if (g.pendingAfter == q.current) {
+                if (!q.next.empty() && !Contains(g.pendingBefore, q.next[0])) added = q.next[0];
+            } else if (auto at = std::find(q.next.begin(), q.next.end(), g.pendingAfter); at != q.next.end() && at + 1 != q.next.end()) {
+                if (!Contains(g.pendingBefore, at[1])) added = at[1];
+            }
+            if (added) {
+                g.ours.insert(added);
+                g.pendingAfter = 0;
+            } else if (++g.pendingWaits < 3) {
+                return;  // Apple has not shown it yet
             } else {
-                Write(L"smart shuffle: Apple did not move the song (or changed its queue id); turning off");
-                ot::player::SetSmartShuffle(false);
-                return;
+                Write(L"smart shuffle: the queued song did not show up where expected");
+                g.pendingAfter = 0;
             }
         }
         for (auto it = g.ours.begin(); it != g.ours.end();)  // forget songs that played or were removed
-            it = (*it == q.current || Contains(q.main, *it)) ? std::next(it) : g.ours.erase(it);
+            it = (*it == q.current || Contains(q.next, *it)) ? std::next(it) : g.ours.erase(it);
         UpdateButton(q.current);
+        if (g.songs.empty()) { LoadSongs(); return; }
 
-        const Move move = NextMove(q.current, q.main, q.autoplay, g.ours);
-        if (!move.pick) {  // nothing to place yet; the next queue change brings us back
-            static size_t lastLogged = SIZE_MAX;
-            if (q.main.size() + q.autoplay.size() * 1000 != lastLogged) {
-                lastLogged = q.main.size() + q.autoplay.size() * 1000;
-                Write(L"smart shuffle: waiting (queue has %zu up next, %zu Autoplay picks)", q.main.size(), q.autoplay.size());
-            }
-            return;
-        }
-        const uint64_t pick = move.pick;
-        auto pq = amp::PlayQueue::Current();
-        if (!pq) return;
-        g.ours.insert(pick);
+        const uint64_t after = NextSlot(q.current, q.next, g.ours, g.every);
+        if (!after) return;  // the next queue change brings us back
+        auto now = player.NowPlayingItem();
+        const ot::library::Song* song = PickSong(now ? std::wstring(now.Artist()) : std::wstring());
+        auto descriptor = song ? ot::library::SongDescriptor(song->pid) : nullptr;
+        if (!descriptor) { Write(L"smart shuffle: cannot describe a library song; turning off"); ot::player::SetSmartShuffle(false); return; }
+        amp::StartOrQueuePlaybackArgs args;
+        args.Action(amp::PlayOrQueueCommand::QueueAfterItem);
+        args.Items(winrt::single_threaded_vector<ampm::ContentDescriptor>({descriptor}));
+        args.QueueAfterPlayQueueItemID(after);
         g.busy = true;
-        auto op = pq.MovePlayQueueItemsAsync(winrt::single_threaded_vector<uint64_t>({pick}), move.after);
-        op.Completed([pick](auto const&, wf::AsyncStatus status) {
-            g.dispatcher.TryEnqueue([pick, status] {
+        g.used.insert(song->pid);
+        g.pendingAfter = after;
+        g.pendingBefore = q.next;
+        g.pendingBefore.push_back(q.current);
+        g.pendingWaits = 0;
+        Write(L"smart shuffle: adding '%s' by '%s' after %llu", song->title.c_str(), song->artist.c_str(), after);
+        player.StartOrQueueLibraryPlaybackAsync(args).Completed([](auto const&, wf::AsyncStatus status) {
+            g.dispatcher.TryEnqueue([status] {
                 g.busy = false;
-                if (!g.smart) {  // turned off while the move ran: the cleanup could not see this song yet
-                    g.ours.erase(pick);
-                    if (status == wf::AsyncStatus::Completed)
-                        try {
-                            if (auto queue = amp::PlayQueue::Current())
-                                queue.DeletePlayQueueItemsAsync(winrt::single_threaded_vector<uint64_t>({pick}));
-                        } catch (...) {
-                        }
-                    return;
-                }
                 if (status != wf::AsyncStatus::Completed) {
-                    g.ours.erase(pick);
-                    Write(L"smart shuffle: Apple refused to move an Autoplay pick (status %d); turning off", int(status));
-                    ot::player::SetSmartShuffle(false);
+                    g.pendingAfter = 0;
+                    Write(L"smart shuffle: Apple did not queue the song (status %d)", int(status));
                     return;
                 }
-                g.verify = pick;
-                g.verifyWaits = 0;
                 Arrange();
             });
         });
-        Write(L"smart shuffle: moving Autoplay pick %llu after %llu", pick, move.after);
     } catch (winrt::hresult_error const& e) {
         g.busy = false;
         Fail(L"smart shuffle", e);
+    } catch (...) {
+        g.busy = false;
     }
 }
 
@@ -244,16 +309,31 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
             });
             g.queue = pq;
         }
+        // Apple only keeps the queue filled in while its Up Next model exists (its panel creates one). Keep our
+        // own alive so Smart Shuffle works with the panel closed.
+        if (!g.queueModel) {
+            g.queueModel = ampm::PlayQueueViewModel();
+            g.queueModelToken = g.queueModel.PlayQueueViewModelSectionsChanged([](auto&&, auto&&) {
+                if (g.dispatcher) g.dispatcher.TryEnqueue([] { Arrange(); });
+            });
+        }
+        g.every = std::clamp(_wtoi(ot::core::IniValue(L"smart-shuffle-every", L"3").c_str()), 2, 5);
+        g.preferArtist = ot::core::IniValue(L"smart-shuffle-artist", L"1") != L"0";
         UpdateButton(0);
         Write(L"Smart Shuffle button added next to shuffle");
+        ot::library::Connect();
+        ot::extras::Attach();
     } catch (winrt::hresult_error const& e) {
         Fail(L"adding the Smart Shuffle button", e);
+    } catch (...) {
     }
 }
 
 void Detach() {
     if (WrongThread()) return;
     SetSmartShuffle(false);
+    ot::library::Disconnect();
+    ot::extras::Detach();
     SetSleepTimer(0);
     try {
         if (g.queue) g.queue.EnginePlayQueueChanged(g.queueToken);
@@ -261,6 +341,12 @@ void Detach() {
     }
     g.queue = nullptr;
     g.queueToken = {};
+    try {
+        if (g.queueModel) g.queueModel.PlayQueueViewModelSectionsChanged(g.queueModelToken);
+    } catch (...) {
+    }
+    g.queueModel = nullptr;
+    g.queueModelToken = {};
     if (g.originalRate > 0) {
         try {
             if (auto player = amp::Player::Current()) player.SetTargetPlayRateAsync(g.originalRate);
@@ -285,6 +371,20 @@ void Detach() {
 
 bool SmartShuffle() { return g.smart; }
 
+int SmartEvery() { return g.every; }
+
+void SetSmartEvery(int songs) {
+    g.every = std::clamp(songs, 2, 5);
+    ot::core::SetIniValue(L"smart-shuffle-every", std::to_wstring(g.every));
+}
+
+bool PreferArtist() { return g.preferArtist; }
+
+void SetPreferArtist(bool on) {
+    g.preferArtist = on;
+    ot::core::SetIniValue(L"smart-shuffle-artist", on ? L"1" : L"0");
+}
+
 void SetSmartShuffle(bool on) {
     if (WrongThread() || on == g.smart) return;
     try {
@@ -296,25 +396,26 @@ void SetSmartShuffle(bool on) {
         }
         if (on) {
             if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
-            g.autoplayWasOn = pq.AutoPlayEnabled();
-            if (!g.autoplayWasOn) pq.SetAutoPlayEnabledAsync(true);
             auto state = player.PlayerState();
             g.shuffleWasOn = state && state.ShuffleMode() != ampm::ShuffleMode::Off;
             if (!g.shuffleWasOn && state && state.CanShuffle()) player.SetShuffleModeAsync(ampm::ShuffleMode::Tracks);
             g.smart = true;
-            Write(L"smart shuffle on (Autoplay was %s, shuffle was %s)", g.autoplayWasOn ? L"on" : L"off", g.shuffleWasOn ? L"on" : L"off");
+            // The song list is kept for the session: the engine sends each song's details only once per
+            // connection, so asking again returns ids without titles.
+            g.loadFailedAt = 0;
+            g.used.clear();
+            Write(L"smart shuffle on (shuffle was %s)", g.shuffleWasOn ? L"on" : L"off");
             Arrange();
         } else {
             g.smart = false;
             g.busy = false;
-            g.verify = 0;
+            g.pendingAfter = 0;
             std::vector<uint64_t> added;
-            for (uint64_t id : ReadQueue().main)
+            for (uint64_t id : ReadQueue().next)
                 if (g.ours.count(id)) added.push_back(id);
             const size_t removed = added.size();
             if (!added.empty()) pq.DeletePlayQueueItemsAsync(winrt::single_threaded_vector(std::move(added)));
-            if (!g.autoplayWasOn) pq.SetAutoPlayEnabledAsync(false);
-            if (!g.shuffleWasOn) player.SetShuffleModeAsync(ampm::ShuffleMode::Off);
+            if (!g.shuffleWasOn) player.SetShuffleModeAsync(ampm::ShuffleMode::Off);  // as the user had it
             g.ours.clear();
             Write(L"smart shuffle off (removed %zu added song(s))", removed);
         }
@@ -323,30 +424,88 @@ void SetSmartShuffle(bool on) {
         g.smart = false;
         Fail(L"smart shuffle", e);
         UpdateButton(0);
+    } catch (...) {
+        g.smart = false;
     }
+}
+
+constexpr int kFadeSeconds = 30;
+
+// Ends a sleep fade early (timer changed or Overtone turned off) and puts the volume back.
+void StopFade() {
+    if (g.fadeTimer) g.fadeTimer.Stop();
+    if (g.fadeFrom < 0) return;
+    try {
+        if (auto player = amp::Player::Current()) player.SetVolumeAsync(g.fadeFrom);
+    } catch (...) {
+    }
+    g.fadeFrom = -1;
+}
+
+// One second of the fade; the last one pauses and, once paused, puts the volume back for next time.
+void FadeStep() {
+    auto player = amp::Player::Current();
+    if (!player || g.fadeFrom < 0) return StopFade();
+    if (++g.fadeStep < kFadeSeconds) {
+        player.SetVolumeAsync(g.fadeFrom * (kFadeSeconds - g.fadeStep) / kFadeSeconds);
+        return;
+    }
+    g.fadeTimer.Stop();
+    g.sleepMinutes = 0;
+    const double volume = g.fadeFrom;
+    g.fadeFrom = -1;
+    player.PauseAsync().Completed([volume](auto&&, auto&&) {
+        try {
+            if (auto p = amp::Player::Current()) p.SetVolumeAsync(volume);
+        } catch (...) {
+        }
+    });
+    Write(L"sleep timer: faded out and paused playback");
 }
 
 void SetSleepTimer(int minutes) {
     if (WrongThread()) return;
     try {
         if (g.sleepTimer) g.sleepTimer.Stop();
+        StopFade();
         g.sleepMinutes = 0;
         if (minutes <= 0) return;
         if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
         if (!g.sleepTimer) {
             g.sleepTimer = g.dispatcher.CreateTimer();
             g.sleepTimer.IsRepeating(false);
-            g.sleepTimer.Tick([](auto&&, auto&&) {
-                g.sleepMinutes = 0;
+            g.sleepTimer.Tick([](auto&&, auto&&) {  // kFadeSeconds before the end: start turning the volume down
                 try {
-                    if (auto player = amp::Player::Current()) player.PauseAsync();
-                    Write(L"sleep timer: paused playback");
+                    auto player = amp::Player::Current();
+                    auto state = player ? player.PlayerState() : nullptr;
+                    if (!state || !state.IsPlaying()) {
+                        g.sleepMinutes = 0;
+                        return;
+                    }
+                    g.fadeFrom = state.Volume();
+                    g.fadeStep = 0;
+                    if (!g.fadeTimer) {
+                        g.fadeTimer = g.dispatcher.CreateTimer();
+                        g.fadeTimer.Interval(std::chrono::seconds(1));
+                        g.fadeTimer.Tick([](auto&&, auto&&) {
+                            try {
+                                FadeStep();
+                            } catch (winrt::hresult_error const& e) {
+                                Fail(L"sleep fade", e);
+                                StopFade();
+                            } catch (...) {
+                            }
+                        });
+                    }
+                    g.fadeTimer.Start();
+                    Write(L"sleep timer: fading out from volume %.2f", g.fadeFrom);
                 } catch (winrt::hresult_error const& e) {
                     Fail(L"sleep timer", e);
+                } catch (...) {
                 }
             });
         }
-        g.sleepTimer.Interval(std::chrono::minutes(minutes));
+        g.sleepTimer.Interval(std::chrono::seconds(minutes * 60 - kFadeSeconds));
         g.sleepTimer.Start();
         g.sleepMinutes = minutes;
         Write(L"sleep timer: pausing in %d minute(s)", minutes);
@@ -412,23 +571,23 @@ muxm::ImageSource LargeArtwork(double size) {
 
 // Declared in core.h (plain C++) for the engine.
 void LogState() {
-    Write(L"smart shuffle placement self-check: %s", NextMoveSelfCheck() ? L"ok" : L"FAILED");
+    Write(L"smart shuffle placement self-check: %s", NextSlotSelfCheck() ? L"ok" : L"FAILED");
+    Write(L"extras self-check: %s", ot::extras::SelfCheck() ? L"ok" : L"FAILED");
+    Write(L"library self-check: %s; connected %s, %zu song(s) loaded", ot::library::SelfCheck() ? L"ok" : L"FAILED",
+          ot::library::Connected() ? L"yes" : L"no", g.songs.size());
     try {
         auto player = amp::Player::Current();
         auto pq = amp::PlayQueue::Current();
         Write(L"player: Player %s, PlayQueue %s", player ? L"ok" : L"null", pq ? L"ok" : L"null");
         if (player) {
             if (auto now = player.NowPlayingItem())
-                Write(L"player: now '%s' by '%s' (queue id %llu), artwork %s", now.Name().c_str(), now.Artist().c_str(),
-                      now.PlayQueueItemID(), ArtworkUri().c_str());
+                Write(L"player: now '%s' by '%s' (queue id %llu)", now.Name().c_str(), now.Artist().c_str(), now.PlayQueueItemID());
             if (auto state = player.PlayerState())
                 Write(L"player: shuffle %d, can shuffle %d, rate %.2f", int(state.ShuffleMode()), int(state.CanShuffle()), state.TargetPlayRate());
         }
-        if (pq) {
-            const Queue q = ReadQueue();
-            Write(L"queue: current %llu, %zu up next, %zu autoplay; autoplay supported %d enabled %d active %d", q.current,
-                  q.main.size(), q.autoplay.size(), int(pq.AutoPlaySupported()), int(pq.AutoPlayEnabled()), int(pq.AutoPlayActive()));
-        }
+        const Queue q = ReadQueue();
+        Write(L"queue: current %llu, %zu coming up, %zu added by Smart Shuffle; Up Next model holds %d", q.current, q.next.size(),
+              g.ours.size(), g.queueModel && g.queueModel.QueuedItems() ? int(g.queueModel.QueuedItems().Size()) : -1);
     } catch (winrt::hresult_error const& e) {
         Fail(L"reading player state", e);
     }

@@ -1,5 +1,4 @@
-// overtone.exe: attaches the Overtone core to Apple Music through XAML Diagnostics and controls it.
-// Run `overtone help` for the commands.
+// overtone.exe: attaches the Overtone core to Apple Music through XAML Diagnostics.
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -10,6 +9,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -83,12 +83,22 @@ std::wstring ReadThemeName(const fs::path& data) {
     return L"midnight";
 }
 
+// A process that has exited but is still being torn down (a thread stuck in the kernel) stays listed.
+bool IsAlive(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    DWORD code = 0;
+    const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+    CloseHandle(h);
+    return alive;
+}
+
 std::vector<DWORD> FindProcesses(const wchar_t* exe) {
     std::vector<DWORD> pids;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32W pe{sizeof(pe)};
     for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
-        if (_wcsicmp(pe.szExeFile, exe) == 0) pids.push_back(pe.th32ProcessID);
+        if (_wcsicmp(pe.szExeFile, exe) == 0 && IsAlive(pe.th32ProcessID)) pids.push_back(pe.th32ProcessID);
     CloseHandle(snap);
     return pids;
 }
@@ -214,7 +224,7 @@ int CmdAttach(const fs::path& data) {
         const fs::path loaded = FindModule(pid, L"overtone_core");
         if (!loaded.empty() && loaded.filename() != StageName(data).filename()) {
             wprintf(L"Warning: Apple Music is running an older Overtone core (%s), not this build's.\n"
-                    L"Run 'overtone restart' to load this build.\n", loaded.filename().c_str());
+                    L"Close Apple Music and run overtone again to load this build.\n", loaded.filename().c_str());
             return 2;
         }
         return 0;
@@ -276,120 +286,11 @@ int CmdAttach(const fs::path& data) {
     return 0;
 }
 
-int CmdDetach() {
-    DWORD pid = FindAppleMusic();
-    if (!pid || !IsAttached(pid)) { wprintf(L"Overtone is not attached.\n"); return 0; }
-    const auto t0 = Clock::now();
-    Signal(pid, ot::kEvtDetach);
-    for (int i = 0; i < 200 && IsAttached(pid); ++i) Sleep(25);
-    if (IsAttached(pid)) { wprintf(L"Detach timed out.\n"); return 1; }
-    wprintf(L"Detached in %lld ms. Apple Music is back to its own look; run 'overtone' to re-attach.\n", MsSince(t0));
-    return 0;
-}
-
-// Closes Apple Music gracefully (never kills it: that risks its library) and starts it again with Overtone.
-// Closes Apple Music gracefully (never kills it: that risks its library). True when it is gone.
-bool CloseAppleMusic() {
-    DWORD pid = FindAppleMusic();
-    if (!pid) return true;
-    wprintf(L"Closing Apple Music (pid %lu)...\n", pid);
-    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
-        DWORD owner = 0;
-        GetWindowThreadProcessId(w, &owner);
-        if (owner == static_cast<DWORD>(lp) && IsWindowVisible(w)) PostMessageW(w, WM_CLOSE, 0, 0);
-        return TRUE;
-    }, static_cast<LPARAM>(pid));
-    bool exited = proc && WaitForSingleObject(proc, 15000) == WAIT_OBJECT_0;
-    if (proc) CloseHandle(proc);
-    if (!exited) wprintf(L"Apple Music did not close. Quit it yourself, then try again.\n");
-    return exited;
-}
-
-int CmdRestart(const fs::path& data) {
-    if (!CloseAppleMusic()) return 1;
-    return CmdAttach(data);
-}
-
-// Everything back to stock: detach, close Apple Music (the only way to unload the core), delete the staged
-// core copies, and reopen Apple Music without Overtone.
-int CmdClean(const fs::path& data) {
-    if (DWORD pid = FindAppleMusic(); pid && IsAttached(pid)) CmdDetach();
-    if (!CloseAppleMusic()) return 1;
-    std::error_code ec;
-    size_t removed = 0;
-    for (auto& f : fs::directory_iterator(data / L"bin", ec)) removed += fs::remove(f.path(), ec) ? 1 : 0;
-    wprintf(L"Removed %zu staged core cop%s.\n", removed, removed == 1 ? L"y" : L"ies");
-    if (!LaunchAppleMusic()) return 1;
-    wprintf(L"Apple Music is running without Overtone.\n");
-    return 0;
-}
-
-int CmdDump(const fs::path& data) {
-    DWORD pid = RequireAttached();
-    if (!pid) return 1;
-    HANDLE done = OpenCoreEvent(pid, ot::kEvtDumped, SYNCHRONIZE);
-    Signal(pid, ot::kEvtDump);
-    bool ok = done && WaitForSingleObject(done, 10000) == WAIT_OBJECT_0;
-    if (done) CloseHandle(done);
-    if (!ok) { wprintf(L"Dump timed out.\n"); return 1; }
-    fs::path p = data / L"dumps" / L"tree.txt";
-    std::ifstream f(p);
-    size_t lines = 0;
-    for (std::string s; std::getline(f, s);) ++lines;
-    wprintf(L"Wrote %zu elements to %s\n", lines, p.c_str());
-    return 0;
-}
-
-int CmdTheme(const fs::path& data, const std::wstring& name) {
-    if (name != L"none" && !fs::exists(data / L"themes" / (name + L".css"))) {
-        wprintf(L"No theme named '%s'. Run: overtone themes\n", name.c_str());
-        return 1;
-    }
-    std::ofstream(data / L"overtone.ini", std::ios::trunc | std::ios::binary) << "theme=" << ToUtf8(name) << "\n";
-    DWORD pid = FindAppleMusic();  // the core's file watcher applies it
-    wprintf(L"Theme set to '%s'%s\n", name.c_str(), pid && IsAttached(pid) ? L" (applied live)" : L"");
-    return 0;
-}
-
-int CmdThemes(const fs::path& data) {
-    std::wstring active = ReadThemeName(data);
-    std::error_code ec;
-    for (auto& f : fs::directory_iterator(data / L"themes", ec))
-        if (f.path().extension() == L".css")
-            wprintf(L"%s %s\n", f.path().stem() == active ? L"*" : L" ", f.path().stem().c_str());
-    wprintf(L"%s none\n", active == L"none" ? L"*" : L" ");
-    return 0;
-}
-
-int CmdStatus(const fs::path& data) {
-    DWORD pid = FindAppleMusic();
-    wprintf(L"Apple Music: %s\n", pid ? (L"running, pid " + std::to_wstring(pid)).c_str() : L"not running");
-    wprintf(L"Overtone:    %s\n", !pid ? L"not attached" : IsAttached(pid) ? L"attached" : CoreLoaded(pid) ? L"detached" : L"not attached");
-    if (const fs::path loaded = pid ? FindModule(pid, L"overtone_core") : fs::path(); !loaded.empty())
-        wprintf(L"Core:        %s (%s)\n", loaded.filename().c_str(),
-                loaded.filename() == StageName(data).filename() ? L"this build" : L"OLDER than this build: run overtone restart");
-    wprintf(L"Theme:       %s\n", ReadThemeName(data).c_str());
-    wprintf(L"Folder:      %s\n", data.c_str());
-    return 0;
-}
-
-void Usage() {
-    wprintf(L"overtone              attach to Apple Music (starts it if needed)\n"
-            L"overtone detach       undo everything Overtone changed and stop\n"
-            L"overtone restart      close and reopen Apple Music, then attach (loads a rebuilt core)\n"
-            L"overtone clean        detach, close Apple Music, remove the core, reopen it without Overtone\n"
-            L"overtone dump         write the live UI tree to dumps\\tree.txt\n"
-            L"overtone reload       re-apply the active theme\n"
-            L"overtone restore      remove the theme's changes (until next reload)\n"
-            L"overtone theme NAME   switch theme live\n"
-            L"overtone page         open the Themes page\n"
-            L"overtone smartshuffle toggle Smart Shuffle\n"
-            L"overtone selftest     run diagnostics into logs\\core.log\n"
-            L"overtone themes       list themes\n"
-            L"overtone status       show status\n"
-            L"overtone folder       open the Overtone folder\n");
-}
+// Developer commands (restart, dump, self test, ...) live in a private file that is not published.
+#if !defined(OT_PUBLIC) && __has_include("../../devtools/commands.inc")
+#include "../../devtools/commands.inc"
+#define OT_DEV_COMMANDS 1
+#endif
 
 }  // namespace
 
@@ -401,21 +302,18 @@ int wmain(int argc, wchar_t** argv) {
 
     const std::wstring cmd = argc > 1 ? argv[1] : L"attach";
     int rc = 0;
+#ifdef OT_DEV_COMMANDS
+    if (DevCommand(cmd, argc, argv, data, rc)) {
+        CoUninitialize();
+        return rc;
+    }
+#endif
     if (cmd == L"attach" || cmd == L"launch") rc = CmdAttach(data);
-    else if (cmd == L"detach") rc = CmdDetach();
-    else if (cmd == L"smartshuffle") { DWORD pid = RequireAttached(); rc = pid && Signal(pid, ot::kEvtSmartShuffle) ? (wprintf(L"Toggled Smart Shuffle.\n"), 0) : 1; }
-    else if (cmd == L"page") { DWORD pid = RequireAttached(); rc = pid && Signal(pid, ot::kEvtPage) ? (wprintf(L"Opened the Themes page.\n"), 0) : 1; }
-    else if (cmd == L"selftest") { DWORD pid = RequireAttached(); rc = pid && Signal(pid, ot::kEvtSelfTest) ? (wprintf(L"Self test started; see logs\\core.log\n"), 0) : 1; }
-    else if (cmd == L"restart") rc = CmdRestart(data);
-    else if (cmd == L"clean") rc = CmdClean(data);
-    else if (cmd == L"dump") rc = CmdDump(data);
-    else if (cmd == L"reload") { DWORD pid = RequireAttached(); rc = pid && Signal(pid, ot::kEvtReload) ? (wprintf(L"Reloaded.\n"), 0) : 1; }
-    else if (cmd == L"restore") { DWORD pid = RequireAttached(); rc = pid && Signal(pid, ot::kEvtRestore) ? (wprintf(L"Restored Apple Music's own look.\n"), 0) : 1; }
-    else if (cmd == L"theme" && argc > 2) rc = CmdTheme(data, argv[2]);
-    else if (cmd == L"themes") rc = CmdThemes(data);
-    else if (cmd == L"status") rc = CmdStatus(data);
-    else if (cmd == L"folder") ShellExecuteW(nullptr, L"open", data.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    else { Usage(); rc = cmd == L"help" || cmd == L"-h" || cmd == L"--help" ? 0 : 1; }
+    else {
+        wprintf(L"overtone   attaches Overtone to Apple Music (starts it if needed).\n"
+                L"           Turn it off from the Themes page in Apple Music, or close Apple Music.\n");
+        rc = cmd == L"help" || cmd == L"-h" || cmd == L"--help" ? 0 : 1;
+    }
     CoUninitialize();
     return rc;
 }

@@ -4,7 +4,7 @@
 
 **Themes and extra features for the Apple Music app on Windows, written from scratch in C++.**
 
-37 live-switching themes · see-through liquid glass · a Themes page inside Apple Music · Smart Shuffle · sleep timer · playback speed
+37 live-switching themes · see-through liquid glass · a Themes page inside Apple Music · Smart Shuffle · floating lyrics · genre EQ · sleep timer
 
 </div>
 
@@ -22,28 +22,52 @@ or left running in the background, and one click puts Apple Music back exactly a
 - **37 themes** that switch instantly, with no restart: palette favourites (Catppuccin Mocha, Nord, Dracula,
   Gruvbox, Tokyo Night, Rosé Pine, Solarized, Kanagawa, One Dark...), originals (Synthwave, Cyberpunk,
   Vaporwave, Matrix, CRT Amber, OLED Black, Gold...) and a High Contrast theme for readability.
-- **Every part of the app is themed**: sidebar, pages, song lists, the player bar, buttons, text, the
-  selection bar and the search box.
+- **Every part of the app is themed**: sidebar, pages, song lists, the player bar, the volume slider,
+  buttons, text, the selection bar and the search box. The player bar floats as a rounded capsule, and the
+  lyrics and queue pane sits neatly below it.
 
 ### See-through liquid glass
 - **Liquid Glass** turns the window itself transparent. The sidebar, the page and a capsule-shaped player
   bar float over your desktop as frosted glass panes with a soft rim of light, tinted by the album cover that
   is playing and changing with every song.
-- **Rose, Aqua and Smoked Glass** do the same with their own colour, plus a light haze of it over the desktop.
+- **Rose, Aqua and Smoked Glass** do the same with their own colour.
 - Glass stays see-through even when Apple Music isn't the active window.
 
 ### Built into Apple Music
 - A **Themes** row in Apple Music's sidebar, with its own icon, sits right under Home and New and looks
   like it was always there.
-- It opens a **Themes page** inside the app: a card for every theme with a live preview, plus playback
-  options and a button to turn Overtone off.
+- It opens an Overtone page inside the app with two tabs:
+  - **Themes**: a card for every theme with a live preview. Cards load as you scroll, so the page opens
+    instantly.
+  - **Settings**: Smart Shuffle, floating lyrics, the genre equalizer, the sleep timer, playback speed, and a
+    button to turn Overtone off. Every setting is remembered for next time.
 
 ### Playback extras
-- **Smart Shuffle** (experimental): a sparkle button next to shuffle, like Spotify's. It shuffles what's
-  coming up and mixes one of Apple Music's own Autoplay recommendations into your queue after every three
-  songs, marked with a dot. Turning it off removes them again and puts your shuffle setting back.
-- **Sleep timer**: pause the music after 15, 30, 45, 60 or 120 minutes.
+- **Smart Shuffle**: a sparkle button next to shuffle, like Spotify's. It keeps your queue shuffled and mixes
+  in songs from your own library (see [How Smart Shuffle works](#how-smart-shuffle-works)).
+- **Floating lyrics**: a small window that stays on top of everything and shows the line being sung, with
+  the next line dimmed underneath, in the colours of your theme. Drag it anywhere. It hides itself when a
+  song has no synced lyrics.
+- **Genre equalizer**: every time a new song starts, Apple Music's equalizer switches to its preset for that
+  song's genre (Hip-Hop, R&B, Rock, Dance, Electronic, Jazz, Classical, Latin, Acoustic, Pop...). Turning it
+  off puts your own equalizer setting back.
+- **Sleep timer**: pause the music after 15, 30, 45, 60 or 120 minutes. The last 30 seconds fade the volume
+  out gently, then the volume is put back for next time.
 - **Playback speed**: 0.75x, 1x, 1.25x or 1.5x.
+
+### How Smart Shuffle works
+1. Turn it on with the sparkle button next to shuffle. Apple Music's own shuffle stays on, so your queue
+   keeps playing in a random order.
+2. Overtone reads the songs in your library through Apple Music's own library connection, the same one the
+   Songs page uses. Nothing is sent anywhere, and it needs no Apple account access of its own.
+3. As songs play, it watches what's coming up next. After every two to five songs (you choose in Settings)
+   it slips in a song from your library that isn't already in the queue and hasn't been mixed in yet. If you
+   like, it favours songs by the artist that's playing.
+4. Mixed-in songs are added with Apple Music's own "Play Next" and marked with a dot under the sparkle
+   button. They play like any other song: skip, like or add them as usual.
+5. Turning it off removes the songs it added that haven't played yet and leaves your queue as it was.
+
+It works whether or not the Up Next panel is open.
 
 ### Make it yours
 - Themes are plain text files in a small CSS-like language (see [Writing a theme](#writing-a-theme)). Save
@@ -55,8 +79,10 @@ or left running in the background, and one click puts Apple Music back exactly a
 - No installer, no startup entry, nothing running in the background.
 - Apple Music's own files are never touched; Overtone only changes the app while it's open.
 - **Turn off Overtone** (or closing Apple Music) puts back every colour, the sidebar, the buttons, the
-  window effects, the queue and the playback speed exactly as they were.
-- Works without patching memory, so most Apple Music updates don't break it.
+  window effects, the queue, the equalizer and the playback speed exactly as they were.
+- Theming goes through Windows' own UI diagnostics interface rather than patched code, so most Apple Music
+  updates don't break it. Smart Shuffle's library access is tied to the Apple Music version each release was
+  built for; on a newer Apple Music it switches itself off until Overtone is updated.
 
 ## Install
 
@@ -65,7 +91,7 @@ or left running in the background, and one click puts Apple Music back exactly a
 3. Run `overtone.exe`. It starts Apple Music if needed and attaches to it.
 4. Click **Themes** in Apple Music's sidebar and pick a theme.
 
-To turn it off, click **Turn off Overtone** at the bottom of the Themes page. Overtone lives only as long
+To turn it off, click **Turn off Overtone** in the Settings tab of the Themes page. Overtone lives only as long
 as that Apple Music window: after closing and reopening Apple Music, run `overtone.exe` again. Windows SmartScreen may warn about the download because the binaries are not
 code-signed; the full source is here to read and build yourself.
 
@@ -170,6 +196,8 @@ Apple Music after rebuilding.
 | `src/core/theme.cpp` | theme parser and selector matching |
 | `src/core/ui.cpp` | WinUI layer: brushes, glass, window backdrops, the Themes row and page, album-art brushes |
 | `src/core/player.cpp` | Smart Shuffle, sleep timer and playback speed on Apple Music's player |
+| `src/core/library.cpp` | reads the songs in your library through Apple Music's own library connection |
+| `src/core/extras.cpp` | floating lyrics and the genre equalizer |
 | `src/shared/overtone.h` | ids and names shared by both |
 | `themes/` | the bundled themes |
 | `build.ps1` | the whole build: environment, projection, compile, link, package |
@@ -180,8 +208,8 @@ Apple Music after rebuilding.
   another theme until Overtone is updated. `Documents\Overtone\logs\core.log` lists every value that failed.
 - **Apple Music won't open right after closing it (error 9039):** its library agent is still shutting down;
   wait a few seconds and try again.
-- **Something looks stuck:** click **Turn off Overtone** at the bottom of the Themes page, or close Apple
-  Music; Overtone unloads with it.
+- **Something looks stuck:** click **Turn off Overtone** in the Settings tab of the Themes page, or close
+  Apple Music; Overtone unloads with it.
 
 ## Notes from building it
 

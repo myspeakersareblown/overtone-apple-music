@@ -498,6 +498,7 @@ void SelfTest(DWORD tid) {
 
 LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     const DWORD tid = GetCurrentThreadId();
+    try {  // an exception escaping a window procedure would take Apple Music down
     switch (msg) {
     case WM_OT_FLUSH:
         FlushPending(tid);
@@ -537,6 +538,11 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_OT_SMARTSHUFFLE:
         ot::player::ToggleSmartShuffle();
+        return 0;
+    }
+    } catch (...) {
+        Write(L"message 0x%X failed", msg);
+        if (msg == WM_OT_DETACH || msg == WM_OT_DUMP) ThreadDone(wp);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -933,23 +939,25 @@ const std::wstring& DataDir() { return g_dataDir; }
 std::wstring ReadTextFile(const std::wstring& path) { return ReadUtf8File(path); }
 std::wstring IniValue(const std::wstring& key, const std::wstring& fallback) { return ReadIni(key, fallback); }
 std::wstring ActiveThemeName() { return ReadIni(L"theme", L"midnight"); }
-void SetActiveTheme(const std::wstring& name) {
+void SetIniValue(const std::wstring& key, const std::wstring& value) {
     std::wstring ini = ReadUtf8File(g_dataDir + L"\\overtone.ini");
     std::wistringstream in(ini);
     std::wstring line, out;
     bool found = false;
+    const std::wstring prefix = key + L"=";
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == L'\r') line.pop_back();
-        if (line.rfind(L"theme=", 0) == 0) { line = L"theme=" + name; found = true; }
+        if (line.rfind(prefix, 0) == 0) { line = prefix + value; found = true; }
         if (!line.empty()) out += line + L"\n";
     }
-    if (!found) out += L"theme=" + name + L"\n";
+    if (!found) out += prefix + value + L"\n";
     int n = WideCharToMultiByte(CP_UTF8, 0, out.data(), static_cast<int>(out.size()), nullptr, 0, nullptr, nullptr);
     std::string bytes(n, '\0');
     WideCharToMultiByte(CP_UTF8, 0, out.data(), static_cast<int>(out.size()), bytes.data(), n, nullptr, nullptr);
     std::ofstream(g_dataDir + L"\\overtone.ini", std::ios::binary | std::ios::trunc).write(bytes.data(), bytes.size());
-    // The watcher sees overtone.ini change and reloads once; no explicit signal (that reloaded twice).
 }
+// The watcher sees overtone.ini change and reloads once; no explicit signal (that reloaded twice).
+void SetActiveTheme(const std::wstring& name) { SetIniValue(L"theme", name); }
 void RequestDetach() { SetEvent(g_evtDetach); }
 }  // namespace ot::core
 

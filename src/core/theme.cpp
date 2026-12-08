@@ -179,6 +179,7 @@ bool RuleMatches(const Rule& rule, const std::vector<PathEntry>& path) {
     if (path.empty()) return false;
     thread_local std::vector<char> failed;
     for (const auto& sel : rule.selectors) {
+        if (sel.parts.size() > path.size()) continue;  // cannot match; also keeps the recursion shallow
         failed.assign(sel.parts.size() * path.size(), 0);
         if (MatchFrom(sel, sel.parts.size() - 1, path, 0, failed)) return true;
     }
