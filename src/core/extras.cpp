@@ -7,6 +7,7 @@
 #include <winrt/Microsoft.UI.Xaml.Documents.h>
 
 #include "core.h"
+#include "discord.h"
 #include "extras.h"
 #include "log.h"
 
@@ -34,8 +35,7 @@ struct Line {
 
 struct State {
     mud::DispatcherQueue dispatcher{nullptr};
-    mud::DispatcherQueueTimer timer{nullptr};  // 20 ticks a second while either feature is on
-    int ticks = 0;
+    mud::DispatcherQueueTimer timer{nullptr};  // while either feature is on: 4 ticks a second, 20 while lyrics show
 
     bool lyrics = false;
     mux::Window window{nullptr};
@@ -50,15 +50,15 @@ struct State {
     std::vector<mux::Documents::Run> runs;  // its words
     std::wstring shown2;         // the next line on screen
     mux::Media::Brush bright{nullptr}, dim{nullptr};  // sung and not yet sung words
-    // The glow: faint copies of the current line in two rings around it, with only the sung words coloured.
+    // The glow: light from the letters themselves, a blurred shadow cut from the current line's own text in its
+    // colour. Unsung words are dim, so the light is on the sung ones.
     mux::FrameworkElement lineHost{nullptr};  // the current line with its glow, moved as one
-    std::vector<muxc::TextBlock> glowLayers;
-    std::vector<std::vector<mux::Documents::Run>> glowRuns;  // per layer, one run per word
-    std::vector<mux::Media::Brush> glowBrushes;              // per layer: inner ring stronger than outer
-    mux::Media::Brush clear{nullptr};
+    winrt::Microsoft::UI::Composition::DropShadow glow{nullptr};
+    winrt::Microsoft::UI::Composition::SpriteVisual glowSprite{nullptr};
     int64_t rawPosition = -1, rawAt = 0, smoothed = 0;  // SmoothPosition
     mux::Media::Brush lookBackground{nullptr}, lookText{nullptr};  // the active theme's (SetLyricsLook)
 
+    bool discord = false;         // Discord status (off unless switched on in Settings)
     bool genreEq = false;
     std::wstring genre;           // the genre the equalizer was last set for
     bool saved = false;           // the user's own equalizer setting, put back when genre EQ turns off
@@ -83,9 +83,8 @@ constexpr int kWidth = 900, kHeight = 124;
 
 void ForgetGlow() {
     g.lineHost = nullptr;
-    g.glowLayers.clear();
-    g.glowRuns.clear();
-    g.glowBrushes.clear();
+    g.glow = nullptr;
+    g.glowSprite = nullptr;
 }
 
 // Forgets what is on screen, so the next tick writes everything again.
@@ -136,17 +135,6 @@ void ShowLine(int index, int64_t ms, const std::wstring& next) {
         else if (g.lines[index].words.empty()) add(g.lines[index].text);
         else
             for (auto const& word : g.lines[index].words) add(word.text);
-        for (size_t layer = 0; layer < g.glowLayers.size(); ++layer) {
-            auto glowInlines = g.glowLayers[layer].Inlines();
-            glowInlines.Clear();
-            g.glowRuns[layer].clear();
-            for (auto const& run : g.runs) {
-                mux::Documents::Run copy;
-                copy.Text(run.Text());
-                glowInlines.Append(copy);
-                g.glowRuns[layer].push_back(copy);
-            }
-        }
         Glide(g.lineHost ? g.lineHost : g.line1, 12.0f);
     }
     // words light up as they are sung; a line without word timing is lit whole
@@ -161,9 +149,6 @@ void ShowLine(int index, int64_t ms, const std::wstring& next) {
     if (lit != g.lit) {
         g.lit = lit;
         for (size_t i = 0; i < g.runs.size(); ++i) g.runs[i].Foreground(static_cast<int>(i) < lit ? g.bright : g.dim);
-        for (size_t layer = 0; layer < g.glowRuns.size(); ++layer)  // the glow follows the sung words
-            for (size_t i = 0; i < g.glowRuns[layer].size(); ++i)
-                g.glowRuns[layer][i].Foreground(static_cast<int>(i) < lit ? g.glowBrushes[layer] : g.clear);
     }
     if (next != g.shown2) {
         g.shown2 = next;
@@ -182,13 +167,7 @@ void StyleWindow() {
     winrt::Windows::UI::Color c{255, 255, 255, 255};
     if (auto solid = text.try_as<mux::Media::SolidColorBrush>()) c = solid.Color();
     g.bright = mux::Media::SolidColorBrush(c);
-    g.clear = mux::Media::SolidColorBrush(winrt::Windows::UI::Color{0, c.R, c.G, c.B});
-    g.glowBrushes.clear();
-    for (size_t layer = 0; layer < g.glowLayers.size(); ++layer) {
-        auto glow = c;
-        glow.A = layer < 8 ? 0x14 : 0x0A;  // inner ring, then outer ring: a soft halo, not a second outline
-        g.glowBrushes.push_back(mux::Media::SolidColorBrush(glow));
-    }
+    if (g.glow) g.glow.Color(c);
     c.A = static_cast<uint8_t>(c.A * 0.38);
     g.dim = mux::Media::SolidColorBrush(c);
     g.lit = -1;  // recolour the words on the next tick
@@ -198,6 +177,8 @@ void CloseWindow() {
     if (!g.window) return;
     auto window = g.window;
     g.window = nullptr;
+    g.visible = false;
+    if (g.timer) g.timer.Interval(std::chrono::milliseconds(250));
     g.line1 = g.line2 = nullptr;
     ForgetGlow();
     ResetShown();
@@ -246,30 +227,33 @@ void OpenWindow() {
     });
     g.line1 = root.FindName(L"OvertoneLyric").as<muxc::TextBlock>();
     g.line2 = root.FindName(L"OvertoneLyricNext").as<muxc::TextBlock>();
-    // the glow: two rings of faint copies of the current line (see ShowLine)
+    // the glow (see State)
     try {
         ForgetGlow();  // a reopened window builds its own
         g.lineHost = root.FindName(L"OvertoneLineHost").as<mux::FrameworkElement>();
-        auto glowHost = root.FindName(L"OvertoneGlow").as<muxc::Grid>();
-        for (const float radius : {0.9f, 1.8f})
-            for (int k = 0; k < 8; ++k) {
-                muxc::TextBlock layer;
-                layer.FontSize(g.line1.FontSize());
-                layer.FontWeight(g.line1.FontWeight());
-                layer.TextAlignment(g.line1.TextAlignment());
-                layer.TextTrimming(g.line1.TextTrimming());
-                mux::Media::TranslateTransform shift;
-                shift.X(radius * std::cos(k * 0.785398f));
-                shift.Y(radius * std::sin(k * 0.785398f));
-                layer.RenderTransform(shift);
-                glowHost.Children().Append(layer);
-                g.glowLayers.push_back(layer);
-                g.glowRuns.emplace_back();
-            }
+        auto host = root.FindName(L"OvertoneGlow").as<mux::UIElement>();
+        auto compositor = mux::Hosting::ElementCompositionPreview::GetElementVisual(host).Compositor();
+        auto shadow = compositor.CreateDropShadow();
+        shadow.BlurRadius(9.0f);
+        shadow.Opacity(0.75f);
+        shadow.Mask(g.line1.GetAlphaMask());
+        auto sprite = compositor.CreateSpriteVisual();
+        sprite.Shadow(shadow);
+        mux::Hosting::ElementCompositionPreview::SetElementChildVisual(host, sprite);
+        g.glow = shadow;
+        g.glowSprite = sprite;
+        // the light covers the line's whole cell; the glow layer stretches across it (the line's own size read 0 wide)
+        host.as<mux::FrameworkElement>().SizeChanged([](auto&&, mux::SizeChangedEventArgs const& e) {
+            if (!g.glowSprite) return;
+            const float w = e.NewSize().Width, h = e.NewSize().Height;
+            Write(L"floating lyrics: glow %.0fx%.0f", w, h);
+            g.glowSprite.Size({w, h});
+        });
     } catch (winrt::hresult_error const& e) {
         Fail(L"floating lyrics glow", e);
         ForgetGlow();
     } catch (...) {
+        Write(L"floating lyrics glow failed");
         ForgetGlow();
     }
     g.window = window;
@@ -374,6 +358,7 @@ void ShowWindow(bool show) {
     if (!g.window || show == g.visible) return;
     g.visible = show;
     auto app = g.window.AppWindow();
+    if (g.timer) g.timer.Interval(std::chrono::milliseconds(show ? 50 : 250));  // word timing needs the quick tick
     if (show) app.Show(false);
     else app.Hide();
 }
@@ -446,6 +431,7 @@ void UsePreset(const std::wstring& name) {
     if (!player) return;
     player.GetEQPresetsAsync().Completed([name](auto const& op, wf::AsyncStatus status) {
         if (status != wf::AsyncStatus::Completed || !g.dispatcher) return;
+        try {  // a background thread: an exception here would end Apple Music
         g.dispatcher.TryEnqueue([op, name] {
             try {
                 auto player = amp::Player::Current();
@@ -462,6 +448,8 @@ void UsePreset(const std::wstring& name) {
             } catch (...) {
             }
         });
+        } catch (...) {
+        }
     });
 }
 
@@ -507,15 +495,34 @@ void RestoreUserEq() {
 
 // ---------------------------------------------------------------- the shared timer
 
+// Sends the playing song to Discord; paused or stopped clears it. discord.cpp skips anything unchanged.
+void TickDiscord() {
+    auto player = amp::Player::Current();
+    auto now = player ? player.NowPlayingItem() : nullptr;
+    auto state = player ? player.PlayerState() : nullptr;
+    if (!now || !state || !state.IsPlaying()) return ot::discord::Clear();
+    using std::chrono::duration_cast;
+    using std::chrono::milliseconds;
+    // Artist is often empty; the subtitle (what the player bar shows) reads "Artist — Album"
+    std::wstring artist(now.Artist());
+    if (artist.empty()) {
+        artist = now.Subtitle();
+        if (const size_t dash = artist.find(L" — "); dash != std::wstring::npos) artist.resize(dash);
+    }
+    ot::discord::Show(std::wstring(now.Name()), artist, duration_cast<milliseconds>(now.CurrentPosition()).count(),
+                      duration_cast<milliseconds>(now.Duration()).count());
+}
+
 void UpdateTimer() {
-    const bool want = g.lyrics || g.genreEq;
+    const bool want = g.lyrics || g.genreEq || g.discord;
     if (want && !g.timer && g.dispatcher) {
         g.timer = g.dispatcher.CreateTimer();
-        g.timer.Interval(std::chrono::milliseconds(50));  // word timing needs a quick tick
+        g.timer.Interval(std::chrono::milliseconds(250));  // quick (50 ms) only while lyrics are on screen: ShowWindow
         g.timer.Tick([](auto&&, auto&&) {
             try {
                 if (g.lyrics) TickLyrics();
-                if (g.genreEq && ++g.ticks % 20 == 0) TickGenre();
+                if (g.genreEq) TickGenre();  // one string compare: cheap at any tick rate
+                if (g.discord) TickDiscord();
             } catch (winrt::hresult_error const& e) {
                 Fail(L"extras", e);
             } catch (...) {
@@ -563,11 +570,24 @@ bool SelfCheck() {
            PresetForGenre(L"Dance") == L"Dance" && PresetForGenre(L"Bossa Nova") == L"Flat";
 }
 
-void Attach() {
+void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
     try {
         if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
+        static bool watching = false;  // once per Apple Music: the window outlives detach and re-attach
+        if (!watching) {
+            if (auto app = muw::AppWindow::GetFromWindowId(mainWindow)) {
+                app.Destroying([](auto&&, auto&&) {
+                    try {
+                        CloseWindow();
+                    } catch (...) {
+                    }
+                });
+                watching = true;
+            }
+        }
         if (ot::core::IniValue(L"floating-lyrics", L"0") == L"1") SetFloatingLyrics(true);
         if (ot::core::IniValue(L"genre-eq", L"0") == L"1") SetGenreEq(true);
+        if (ot::core::IniValue(L"discord-status", L"0") == L"1") SetDiscord(true);
     } catch (...) {
     }
 }
@@ -578,6 +598,8 @@ void Detach() {
         CloseWindow();
         g.lyrics = false;
         if (g.genreEq) RestoreUserEq();
+        if (g.discord) ot::discord::Clear();
+        g.discord = false;
         g.genreEq = false;
     } catch (...) {
     }
@@ -609,6 +631,20 @@ void SetFloatingLyrics(bool on) {
         Fail(L"floating lyrics", e);
     } catch (...) {
         g.lyrics = false;
+    }
+}
+
+bool Discord() { return g.discord; }
+
+void SetDiscord(bool on) {
+    try {
+        if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
+        g.discord = on;
+        ot::core::SetIniValue(L"discord-status", on ? L"1" : L"0");
+        if (!on) ot::discord::Clear();
+        UpdateTimer();
+        Write(L"discord status %s", on ? L"on" : L"off");
+    } catch (...) {
     }
 }
 

@@ -61,7 +61,7 @@ $winrtInc = @('/external:W0', "/external:I$gen", "/external:I$sdkInc\cppwinrt")
 $buildInfo = Join-Path $gen 'overtone_build.h'
 $buildLine = "#define OT_APPLE_MUSIC_PACKAGE L`"$($pkg.PackageFullName)`""
 if (-not (Test-Path $buildInfo) -or (Get-Content $buildInfo -Raw).Trim() -ne $buildLine) { Set-Content $buildInfo $buildLine -Encoding ascii }
-$libs = 'ole32.lib', 'oleaut32.lib', 'user32.lib', 'shell32.lib', 'advapi32.lib', 'gdi32.lib', 'comctl32.lib', 'dwmapi.lib', 'CoreMessaging.lib', 'windowsapp.lib'
+$libs = 'ole32.lib', 'oleaut32.lib', 'user32.lib', 'shell32.lib', 'advapi32.lib', 'gdi32.lib', 'comctl32.lib', 'dwmapi.lib', 'CoreMessaging.lib', 'winhttp.lib', 'windowsapp.lib'
 
 function Invoke-Tool([string]$what, [string]$exe, [string[]]$toolArgs) {
     # Print compiler output straight away, minus cl's echo of each file name.
@@ -80,13 +80,13 @@ if ($pchStale) {
         "/Fd$obj\core\core.pdb", "$root\src\core\pch.cpp"))
 }
 # 2. WinUI layer, 3. engine, then link
-Invoke-Tool 'ui.cpp, player.cpp, library.cpp, extras.cpp' cl.exe ($common + $winrtInc + @('/c', '/MP', '/Yupch.h', "/Fp$pch", "/Fo$obj\core\",
-    "/Fd$obj\core\core.pdb", "$root\src\core\ui.cpp", "$root\src\core\player.cpp", "$root\src\core\library.cpp", "$root\src\core\extras.cpp"))
+Invoke-Tool 'ui.cpp, player.cpp, library.cpp, extras.cpp, discord.cpp' cl.exe ($common + $winrtInc + @('/c', '/MP', '/Yupch.h', "/Fp$pch", "/Fo$obj\core\",
+    "/Fd$obj\core\core.pdb", "$root\src\core\ui.cpp", "$root\src\core\player.cpp", "$root\src\core\library.cpp", "$root\src\core\extras.cpp", "$root\src\core\discord.cpp"))
 Invoke-Tool 'engine' cl.exe ($common + @('/c', '/MP', "/Fo$obj\core\", "/Fd$obj\core\core.pdb",
     "$root\src\core\tap.cpp", "$root\src\core\theme.cpp"))
 Invoke-Tool 'overtone_core.dll' link.exe (@('/nologo', '/DLL', "/DEF:$root\src\core\core.def", '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF',
     "/OUT:$out\overtone_core.dll", "/PDB:$out\overtone_core.pdb", "$obj\core\pch.obj", "$obj\core\ui.obj",
-    "$obj\core\player.obj", "$obj\core\library.obj", "$obj\core\extras.obj", "$obj\core\tap.obj", "$obj\core\theme.obj") + $libs)
+    "$obj\core\player.obj", "$obj\core\library.obj", "$obj\core\extras.obj", "$obj\core\discord.obj", "$obj\core\tap.obj", "$obj\core\theme.obj") + $libs)
 
 Invoke-Tool 'overtone.exe' cl.exe ($common + @("/Fo$obj\cli\", "/Fd$obj\cli\", "$root\src\cli\main.cpp",
     "/Fe$out\overtone.exe", '/link', '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF') + $libs)

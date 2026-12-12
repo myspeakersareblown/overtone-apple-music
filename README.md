@@ -4,7 +4,7 @@
 
 **Themes and extra features for the Apple Music app on Windows, written from scratch in C++.**
 
-37 live-switching themes · see-through liquid glass · a Themes page inside Apple Music · Smart Shuffle · floating lyrics · genre EQ · sleep timer
+34 live-switching themes · see-through liquid glass · a Themes page inside Apple Music · Smart Shuffle · floating lyrics · genre EQ · sleep timer
 
 </div>
 
@@ -19,10 +19,10 @@ or left running in the background, and one click puts Apple Music back exactly a
 ## What Overtone offers
 
 ### A new look for Apple Music
-- **37 themes** that switch instantly, with no restart: palette favourites (Catppuccin Mocha, Nord, Dracula,
+- **34 themes** that switch instantly, with no restart: palette favourites (Catppuccin Mocha, Nord, Dracula,
   Gruvbox, Tokyo Night, Rosé Pine, Solarized, Kanagawa, One Dark...), originals (Synthwave, Cyberpunk,
-  Vaporwave, Matrix, CRT Amber, OLED Black, Gold...) and a High Contrast theme for readability.
-- **Every part of the app is themed**: sidebar, pages, song lists, the player bar, the volume slider,
+  Vaporwave, Matrix, CRT Amber, OLED Black, Sakura...) and a High Contrast theme for readability.
+- **Every part of the app is themed**: sidebar, pages, song rows (hover and selection), the player bar, the volume slider, switches and every accent,
   buttons, text, the selection bar and the search box. The player bar floats as a rounded capsule, and the
   lyrics and queue pane sits neatly below it.
 
@@ -52,6 +52,9 @@ or left running in the background, and one click puts Apple Music back exactly a
 - **Genre equalizer**: every time a new song starts, Apple Music's equalizer switches to its preset for that
   song's genre (Hip-Hop, R&B, Rock, Dance, Electronic, Jazz, Classical, Latin, Acoustic, Pop...). Turning it
   off puts your own equalizer setting back.
+- **Discord status** (off by default): shows "Listening to Apple Music" in Discord with the song, "by" the
+  artist, its cover and a progress bar, and clears when you pause. It talks to the Discord app on your PC;
+  to find each cover it looks the song up by title and artist in Apple's public iTunes Search.
 - **Sleep timer**: pause the music after 15, 30, 45, 60 or 120 minutes. The last 30 seconds fade the volume
   out gently, then the volume is put back for next time.
 - **Playback speed**: 0.75x, 1x, 1.25x or 1.5x.
@@ -133,10 +136,9 @@ sequenceDiagram
 | Solarized Dark | One Dark | Kanagawa | Ayu Mirage |
 | Material Ocean | Everforest Dark | Synthwave | Cyberpunk |
 | Vaporwave | Matrix | CRT Amber | Midnight |
-| Deep Ocean | OLED Black | Ember | Sakura |
-| Forest | Coffee | Lavender | Mint |
-| Sunset | Blood Moon | Arctic | Gold |
-| High Contrast | | | |
+| OLED Black | Ember | Sakura | Forest |
+| Coffee | Mint | Sunset | Blood Moon |
+| Arctic | High Contrast | | |
 
 Themes are `.css` files in `Documents\Overtone\themes`. The bundled ones are copied there on first run and
 never overwritten, so edit freely; delete a file to get the bundled version back on the next run. Saving a

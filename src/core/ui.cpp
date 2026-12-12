@@ -61,6 +61,7 @@ constexpr wchar_t kGlassDesktop[] = L"linear(135, #FF3B6FB6, #FF8E5BB5, #FFE79A6
 struct XamlSource {
     InstanceHandle handle = 0;
     mux::Hosting::DesktopWindowXamlSource src{nullptr};
+    HWND window = nullptr;  // its top-level window, read while alive: a closed source must never be touched again
     muxm::SystemBackdrop original{nullptr};
     bool saved = false;
     std::wstring applied;  // "" = Apple Music's own backdrop
@@ -479,25 +480,25 @@ muxm::SystemBackdrop MakeGlass(const std::wstring& spec) {
 }
 
 // The floating lyrics window (extras.cpp), told apart by its window title.
-bool IsLyricsWindow(const mux::FrameworkElement& content) {
-    auto root = content.XamlRoot();
-    if (!root) return false;
+bool IsLyricsWindow(HWND window) {
     wchar_t title[32] = L"";
-    GetWindowTextW(reinterpret_cast<HWND>(root.ContentIslandEnvironment().AppWindowId().Value), title, 32);
+    GetWindowTextW(window, title, 32);
     return wcscmp(title, L"Overtone lyrics") == 0;
 }
 
 void ApplyBackdrop(UiState& s, const std::wstring& want) {
+    // Touching the XAML host of a window that has closed (the equalizer, the lyrics window) crashes Apple Music
+    // outright, with no error to catch: drop closed windows before anything else.
+    s.sources.erase(std::remove_if(s.sources.begin(), s.sources.end(), [](auto& x) { return !x.window || !IsWindow(x.window); }),
+                    s.sources.end());
     for (auto& x : s.sources) {
         try {
-            // Overtone's own floating lyrics window keeps its own backdrop (wait until a window has content to tell)
-            auto content = x.src.Content().try_as<mux::FrameworkElement>();
-            if (!content || IsLyricsWindow(content)) continue;
+            if (x.applied == want) continue;
+            if (IsLyricsWindow(x.window)) continue;  // Overtone's own floating lyrics window keeps its own backdrop
             if (!x.saved) {
                 x.original = x.src.SystemBackdrop();
                 x.saved = true;
             }
-            if (x.applied == want) continue;
             muxm::SystemBackdrop b = x.original;
             if (auto glass = MakeGlass(want)) b = glass;
             else if (want == L"clear") b = winrt::make<ClearBackdrop>();
@@ -576,6 +577,7 @@ std::wstring PageXaml() {
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" Margin=\"0,6,0,0\" Text=\"The sleep timer fades the music out over its last 30 seconds.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneGenreEq\" Header=\"Genre equalizer: switch the EQ preset to match each song's genre\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneDiscord\" Header=\"Discord status: show the song you're playing in Discord\"/>"
            L"<TextBlock Text=\"Overtone\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,10\" Text=\"Turning Overtone off puts "
            L"Apple Music back exactly as it was, until you run overtone.exe again.\"/>"
@@ -878,6 +880,10 @@ void InjectPage(UiState& s) {
         eq.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetGenreEq(sender.as<muxc::ToggleSwitch>().IsOn());
         });
+    if (auto discord = Named<muxc::ToggleSwitch>(page, L"OvertoneDiscord"))
+        discord.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::extras::SetDiscord(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
     muxc::Grid::SetRowSpan(page, 16);
     muxc::Grid::SetColumnSpan(page, 16);
     host.Children().Append(page);
@@ -935,6 +941,7 @@ void ShowPage(UiState& s) {
     pick(L"OvertoneEvery", ot::player::SmartEvery());
     if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
     if (auto eq = Named<muxc::ToggleSwitch>(s.page, L"OvertoneGenreEq")) eq.IsOn(ot::extras::GenreEq());
+    if (auto discord = Named<muxc::ToggleSwitch>(s.page, L"OvertoneDiscord")) discord.IsOn(ot::extras::Discord());
     s.syncing = false;
     s.frameLocal = s.frame.ReadLocalValue(mux::UIElement::VisibilityProperty());
     s.frame.Visibility(mux::Visibility::Collapsed);
@@ -1286,6 +1293,49 @@ bool UsesArtwork(const ot::Theme& theme) {
     return false;
 }
 
+// WinUI's shared accent brushes (switches, checked toggle buttons, progress bars, links, focus): recoloured in
+// place, so every control drawing with them follows the theme's @accent at once, whatever visual state it is in.
+// Each one's own colour is kept to put back. Never destroyed: they are Apple Music's XAML objects.
+std::vector<std::pair<muxm::SolidColorBrush, Color>>& AccentOriginals() {
+    static auto& saved = *new std::vector<std::pair<muxm::SolidColorBrush, Color>>();
+    return saved;
+}
+
+void TintAccent(const ot::Theme& theme) {
+    static const wchar_t* const kKeys[] = {
+        L"AccentFillColorDefaultBrush", L"AccentFillColorSecondaryBrush", L"AccentFillColorTertiaryBrush",
+        L"AccentTextFillColorPrimaryBrush", L"AccentTextFillColorSecondaryBrush", L"AccentTextFillColorTertiaryBrush",
+        L"AccentFillColorSelectedTextBackgroundBrush", L"SystemControlHighlightAccentBrush",
+        L"SystemControlForegroundAccentBrush", L"SystemControlBackgroundAccentBrush", L"SystemControlHighlightAltAccentBrush",
+        // checkboxes (the AirPlay speaker list) draw with their own copies
+        L"CheckBoxCheckBackgroundFillChecked", L"CheckBoxCheckBackgroundFillCheckedPointerOver",
+        L"CheckBoxCheckBackgroundFillCheckedPressed", L"CheckBoxCheckBackgroundStrokeChecked",
+        L"CheckBoxCheckBackgroundStrokeCheckedPointerOver", L"CheckBoxCheckBackgroundStrokeCheckedPressed"};
+    Color accent{};
+    const bool want = ParseColor(theme.Var(L"accent"), accent);  // a plain colour only; gradients keep Windows' accent
+    auto& saved = AccentOriginals();
+    if (saved.empty() && want) {
+        auto resources = mux::Application::Current().Resources();
+        for (auto key : kKeys) {
+            try {
+                auto brush = resources.Lookup(winrt::box_value(winrt::hstring(key))).try_as<muxm::SolidColorBrush>();
+                const bool seen = brush && std::any_of(saved.begin(), saved.end(), [&](auto& e) { return e.first == brush; });
+                if (brush && !seen) saved.emplace_back(brush, brush.Color());
+            } catch (...) {  // not defined in this Apple Music
+            }
+        }
+        Write(L"accent: %zu shared brush(es)", saved.size());
+    }
+    for (auto& [brush, original] : saved) {
+        try {
+            Color c = want ? accent : original;
+            c.A = original.A;
+            brush.Color(c);
+        } catch (...) {
+        }
+    }
+}
+
 void TintRowIcon(UiState& s, const ot::Theme& theme) {
     if (!s.rowIcon) return;
     Color c{};
@@ -1341,6 +1391,11 @@ bool OnElement(InstanceHandle h, const std::wstring& type, const std::wstring& n
             x.handle = h;
             x.src = FromHandle(h).try_as<mux::Hosting::DesktopWindowXamlSource>();
             if (!x.src) return false;
+            try {
+                x.window = GetAncestor(reinterpret_cast<HWND>(x.src.SiteBridge().WindowId().Value), GA_ROOT);
+            } catch (...) {
+            }
+            if (!x.window) Write(L"backdrop: a window without a handle is left alone");
             s.sources.push_back(std::move(x));
             return true;
         }
@@ -1399,6 +1454,7 @@ void ApplyTheme(const Theme& theme) {
     try {
         InjectRow(s);
         TintRowIcon(s, theme);
+        TintAccent(theme);
         // the floating lyrics window wears the sidebar's colours (none: Apple Music's own look, plain frosted glass)
         ot::extras::SetLyricsLook(theme.Var(L"pane").empty() && theme.Var(L"bg").empty() ? nullptr : VarBrush(theme, {L"pane", L"bg"}, L"#FF262626"),
                                   theme.Var(L"text").empty() ? nullptr : VarBrush(theme, {L"text"}, L"#FFFFFFFF"));
@@ -1436,6 +1492,7 @@ void Eject() {
     StopArtwork(s);
     try { EjectPage(s); } catch (...) {}
     try { EjectRow(s); } catch (...) {}
+    TintAccent(ot::Theme{});  // Windows' own accent back
     ApplyBackdrop(s, L"");
     s.nav = nullptr;
     s.navHandle = 0;

@@ -12,7 +12,7 @@
 @preview: #FF020803 #FF06180A #FF00FF41;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      #FF020803;  /* window and page background */
+@bg:      linear(160, #FF020803, #FF021907);  /* window and page background */
 @pane:    #FF010501;  /* sidebar, lyrics/queue pane */
 @bar:     #FF031006;  /* top player bar */
 @card:    #FF06180A;  /* now-playing display, search box */
@@ -75,3 +75,13 @@ AMP.UI.Controls.BackDrop { Opacity: 0; }
 
 /* the lyrics / queue pane keeps its size; its contents start below the floating player bar */
 SplitView#ContentSplitView > Grid > Grid#PaneRoot { Padding: 0,84,0,0; }
+
+/* ---- accents, song rows and buttons (same in every theme, in its own colours) ---- */
+Ellipse#ShuffleButtonDot   { Fill: @accent; }
+Border#AutoPlayBadge       { Background: @accent; }
+ListViewItemPresenter      { PointerOverBackground: #1A00FF41; PressedBackground: #1200FF41; SelectedBackground: #2E00FF41;
+                             SelectedPointerOverBackground: #3800FF41; SelectedPressedBackground: #2400FF41; CornerRadius: 8; }
+Button#PlayButtonWithBackground { Background: @card; BorderThickness: 0; CornerRadius: 18; }
+
+/* ---- pop-ups (volume, AirPlay, menus, tooltips) ---- */
+MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @pane; BorderBrush: @hairline; CornerRadius: 12; }

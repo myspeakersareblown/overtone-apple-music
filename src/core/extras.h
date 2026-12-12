@@ -5,7 +5,9 @@
 
 namespace ot::extras {
 
-void Attach();  // reads the saved settings and starts what is switched on
+// Reads the saved settings and starts what is switched on. `mainWindow` is Apple Music's window: the lyrics
+// window closes with it, or Apple Music could never quit (a WinUI app runs until its last window closes).
+void Attach(winrt::Microsoft::UI::WindowId mainWindow);
 void Detach();  // closes the lyrics window and puts the user's equalizer preset back
 
 // A small always-on-top window with the current lyric line (and the next, dimmed), in time with the song.
@@ -15,6 +17,10 @@ void SetFloatingLyrics(bool on);
 void SetLyricsLook(const winrt::Microsoft::UI::Xaml::Media::Brush& background, const winrt::Microsoft::UI::Xaml::Media::Brush& text);
 
 // Switches Apple Music's equalizer to the preset named after the song's genre (Hip-Hop, Rock, Jazz...).
+// Shows the song playing as your Discord status ("Listening to ..."); off by default.
+bool Discord();
+void SetDiscord(bool on);
+
 bool GenreEq();
 void SetGenreEq(bool on);
 

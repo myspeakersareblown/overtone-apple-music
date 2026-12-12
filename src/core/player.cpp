@@ -6,6 +6,7 @@
 #include "pch.h"
 
 #include "core.h"
+#include "discord.h"
 #include "extras.h"
 #include "log.h"
 #include "library.h"
@@ -240,15 +241,18 @@ void Arrange() {
         g.pendingWaits = 0;
         Write(L"smart shuffle: adding '%s' by '%s' after %llu", song->title.c_str(), song->artist.c_str(), after);
         player.StartOrQueueLibraryPlaybackAsync(args).Completed([](auto const&, wf::AsyncStatus status) {
-            g.dispatcher.TryEnqueue([status] {
-                g.busy = false;
-                if (status != wf::AsyncStatus::Completed) {
-                    g.pendingAfter = 0;
-                    Write(L"smart shuffle: Apple did not queue the song (status %d)", int(status));
-                    return;
-                }
-                Arrange();
-            });
+            try {  // a background thread: an exception here would end Apple Music
+                g.dispatcher.TryEnqueue([status] {
+                    g.busy = false;
+                    if (status != wf::AsyncStatus::Completed) {
+                        g.pendingAfter = 0;
+                        Write(L"smart shuffle: Apple did not queue the song (status %d)", int(status));
+                        return;
+                    }
+                    Arrange();
+                });
+            } catch (...) {
+            }
         });
     } catch (winrt::hresult_error const& e) {
         g.busy = false;
@@ -324,8 +328,9 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
         g.preferArtist = ot::core::IniValue(L"smart-shuffle-artist", L"1") != L"0";
         UpdateButton(0);
         Write(L"Smart Shuffle button added next to shuffle");
-        ot::library::Connect();
-        ot::extras::Attach();
+        // No ot::library::Connect(): it patches Apple's shared library connection, and the library mix that needs
+        // it is paused (see LoadSongs). Re-enable both together.
+        ot::extras::Attach(xamlRoot.ContentIslandEnvironment().AppWindowId());
     } catch (winrt::hresult_error const& e) {
         Fail(L"adding the Smart Shuffle button", e);
     } catch (...) {
@@ -335,7 +340,7 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
 void Detach() {
     if (WrongThread()) return;
     SetSmartShuffle(false);
-    ot::library::Disconnect();
+    ot::library::Disconnect();  // nothing to undo while Connect is off; kept so re-enabling stays one line
     ot::extras::Detach();
     SetSleepTimer(0);
     try {
@@ -576,6 +581,7 @@ muxm::ImageSource LargeArtwork(double size) {
 void LogState() {
     Write(L"smart shuffle placement self-check: %s", NextSlotSelfCheck() ? L"ok" : L"FAILED");
     Write(L"extras self-check: %s", ot::extras::SelfCheck() ? L"ok" : L"FAILED");
+    Write(L"discord self-check: %s", ot::discord::SelfCheck() ? L"ok" : L"FAILED");
     Write(L"library self-check: %s; connected %s, %zu song(s) loaded", ot::library::SelfCheck() ? L"ok" : L"FAILED",
           ot::library::Connected() ? L"yes" : L"no", g.songs.size());
     try {
