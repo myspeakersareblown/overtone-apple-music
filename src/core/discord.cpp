@@ -18,7 +18,7 @@ namespace {
 constexpr const char* kClientId = "1581384449038352488";
 
 struct Wanted {
-    std::wstring title, artist;
+    std::wstring title, artist, album, catalogId;
     int64_t start = 0, end = 0;  // unix milliseconds; end 0 = unknown length
     std::string cover;           // https address of the song's cover, filled in on the background thread
 };
@@ -133,12 +133,23 @@ std::string HttpsGet(const wchar_t* host, const std::wstring& path) {
     return body;
 }
 
-std::string Cover(const std::wstring& title, const std::wstring& artist) {
+std::string Search(const wchar_t* entity, const std::wstring& term) {
+    const std::wstring path = std::wstring(L"/search?media=music&limit=1&entity=") + entity + L"&term=" + ot::discord::Widen(UrlEncode(term));
+    return CoverFromReply(HttpsGet(L"itunes.apple.com", path));
+}
+
+// The exact release Apple Music is playing (by its catalogue id); else a search for the song, its album, then any
+// album by the artist.
+std::string Cover(const std::wstring& title, const std::wstring& artist, const std::wstring& album, const std::wstring& catalogId) {
     static auto& cache = *new std::map<std::wstring, std::string>();  // background thread only
-    const std::wstring key = artist + L"\n" + title;
+    const std::wstring key = catalogId + L"\n" + artist + L"\n" + album + L"\n" + title;
     if (auto found = cache.find(key); found != cache.end()) return found->second;
-    const std::wstring path = L"/search?media=music&entity=song&limit=1&term=" + std::wstring(ot::discord::Widen(UrlEncode(artist + L" " + title)));
-    std::string url = CoverFromReply(HttpsGet(L"itunes.apple.com", path));
+    std::string url;
+    if (!catalogId.empty() && catalogId.find_first_not_of(L"0123456789") == std::wstring::npos)
+        url = CoverFromReply(HttpsGet(L"itunes.apple.com", L"/lookup?id=" + catalogId));
+    if (url.empty()) url = Search(L"song", artist + L" " + title);
+    if (url.empty() && !album.empty()) url = Search(L"album", artist + L" " + album);
+    if (url.empty() && !artist.empty()) url = Search(L"album", artist);
     if (cache.size() > 500) cache.clear();
     cache[key] = url;
     return url;
@@ -183,7 +194,7 @@ void Run() {
                 continue;
             }
         }
-        if (!w.title.empty()) w.cover = Cover(w.title, w.artist);
+        if (!w.title.empty()) w.cover = Cover(w.title, w.artist, w.album, w.catalogId);
         if (WriteFrame(pipe, 1, ActivityJson(w)) && ReadFrame(pipe)) {
             sent = version;
         } else {  // Discord closed: reconnect on the next round
@@ -203,7 +214,7 @@ void Want(Wanted w) {
     const Wanted& had = s.wanted;
     // a new song, a pause or play, or a seek (the start time moves): anything else is the same status
     if (w.title == had.title && w.artist == had.artist && std::llabs(w.start - had.start) < 2000 && (w.end == 0) == (had.end == 0)) return;
-    if (!w.title.empty() && w.title != s.wanted.title) Write(L"discord: '%s' by '%s'", w.title.c_str(), w.artist.c_str());
+    if (!w.title.empty() && w.title != s.wanted.title) Write(L"discord: '%s' by '%s' (catalogue id '%s')", w.title.c_str(), w.artist.c_str(), w.catalogId.c_str());
     s.wanted = std::move(w);
     ++s.version;
     if (!s.started) {
@@ -248,10 +259,11 @@ bool SelfCheck() {
            CoverFromReply("{}").empty();
 }
 
-void Show(const std::wstring& title, const std::wstring& artist, int64_t positionMs, int64_t durationMs) {
+void Show(const std::wstring& title, const std::wstring& artist, const std::wstring& album, const std::wstring& catalogId,
+          int64_t positionMs, int64_t durationMs) {
     if (title.empty()) return Clear();
     const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    Wanted w{title, artist, now - positionMs, 0};
+    Wanted w{title, artist, album, catalogId, now - positionMs, 0};
     if (durationMs > 0) w.end = w.start + durationMs;
     Want(std::move(w));
 }

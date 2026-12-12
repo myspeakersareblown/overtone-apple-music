@@ -7,7 +7,9 @@
 namespace ot::discord {
 
 // The song to show; an empty title clears the status (paused, stopped, or the feature switched off).
-void Show(const std::wstring& title, const std::wstring& artist, int64_t positionMs, int64_t durationMs);
+// `catalogId`: Apple's id for the exact song (its cover is the one Apple Music shows); "" if it has none.
+void Show(const std::wstring& title, const std::wstring& artist, const std::wstring& album, const std::wstring& catalogId,
+          int64_t positionMs, int64_t durationMs);
 void Clear();
 
 // Pure helpers, checked by `overtone selftest`.

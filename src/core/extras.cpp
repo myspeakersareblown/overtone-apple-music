@@ -503,13 +503,19 @@ void TickDiscord() {
     if (!now || !state || !state.IsPlaying()) return ot::discord::Clear();
     using std::chrono::duration_cast;
     using std::chrono::milliseconds;
-    // Artist is often empty; the subtitle (what the player bar shows) reads "Artist — Album"
-    std::wstring artist(now.Artist());
-    if (artist.empty()) {
-        artist = now.Subtitle();
-        if (const size_t dash = artist.find(L" — "); dash != std::wstring::npos) artist.resize(dash);
+    // Artist and Album are often empty; the subtitle (what the player bar shows) reads "Artist — Album"
+    std::wstring artist(now.Artist()), album(now.Album());
+    const std::wstring subtitle(now.Subtitle());
+    const size_t dash = subtitle.find(L" — ");
+    if (artist.empty()) artist = subtitle.substr(0, dash);
+    if (album.empty() && dash != std::wstring::npos) album = subtitle.substr(dash + 3);
+    std::wstring catalogId;  // Apple's id for this exact release, so Discord gets the cover Apple Music shows
+    try {
+        if (auto driven = now.try_as<ampm::IContentDescriptorDriven>())
+            if (auto descriptor = driven.ContentDescriptor()) catalogId = descriptor.AdamId();
+    } catch (...) {
     }
-    ot::discord::Show(std::wstring(now.Name()), artist, duration_cast<milliseconds>(now.CurrentPosition()).count(),
+    ot::discord::Show(std::wstring(now.Name()), artist, album, catalogId, duration_cast<milliseconds>(now.CurrentPosition()).count(),
                       duration_cast<milliseconds>(now.Duration()).count());
 }
 
