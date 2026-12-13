@@ -8,7 +8,7 @@
 
 [Install](#install) · [Features](#features) · [Make a theme](#make-your-own-theme) · [Releases](../../releases)
 
-<!-- Hero GIF goes here once captured (see docs/images/README.md): ![Overtone in action](docs/images/demo.gif) -->
+![Overtone — the Synthwave theme](docs/images/hero.png)
 
 
 </div>
@@ -24,11 +24,10 @@ Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick
 
 ## Themes
 
-<!-- Theme gallery: uncomment once the screenshots are in docs/images/ (see docs/images/README.md).
 <table>
 <tr>
 <td align="center"><img src="docs/images/catppuccin.png" width="250"><br><sub><b>Catppuccin</b></sub></td>
-<td align="center"><img src="docs/images/synthwave.png" width="250"><br><sub><b>Synthwave</b></sub></td>
+<td align="center"><img src="docs/images/aurora.png" width="250"><br><sub><b>Aurora</b></sub></td>
 <td align="center"><img src="docs/images/nord.png" width="250"><br><sub><b>Nord</b></sub></td>
 </tr>
 <tr>
@@ -37,7 +36,6 @@ Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick
 <td align="center"><img src="docs/images/cyberpunk.png" width="250"><br><sub><b>Cyberpunk</b></sub></td>
 </tr>
 </table>
--->
 
 31 themes in all — Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave, Cyberpunk, OLED
 Black, High Contrast and more — switched live from the **Themes** row in the sidebar. Want glass? Any theme can
