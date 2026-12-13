@@ -8,7 +8,7 @@
 
 [Install](#install) · [Features](#features) · [Make a theme](#make-your-own-theme) · [Releases](../../releases)
 
-![Overtone — the Synthwave theme](docs/images/hero.png)
+![Overtone — themes switching live](docs/images/demo.gif)
 
 
 </div>
