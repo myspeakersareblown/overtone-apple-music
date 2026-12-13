@@ -8,9 +8,8 @@
 
 [Install](#install) · [Features](#features) · [Make a theme](#make-your-own-theme) · [Releases](../../releases)
 
-![Overtone in action](docs/images/demo.gif)
+<!-- Hero GIF goes here once captured (see docs/images/README.md): ![Overtone in action](docs/images/demo.gif) -->
 
-<!-- Drop a 3-5s GIF at docs/images/demo.gif: switch a couple of themes, show the floating lyrics and the glass effect. -->
 
 </div>
 
@@ -25,6 +24,7 @@ Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick
 
 ## Themes
 
+<!-- Theme gallery: uncomment once the screenshots are in docs/images/ (see docs/images/README.md).
 <table>
 <tr>
 <td align="center"><img src="docs/images/catppuccin.png" width="250"><br><sub><b>Catppuccin</b></sub></td>
@@ -37,6 +37,7 @@ Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick
 <td align="center"><img src="docs/images/cyberpunk.png" width="250"><br><sub><b>Cyberpunk</b></sub></td>
 </tr>
 </table>
+-->
 
 31 themes in all — Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave, Cyberpunk, OLED
 Black, High Contrast and more — switched live from the **Themes** row in the sidebar. Want glass? Any theme can
