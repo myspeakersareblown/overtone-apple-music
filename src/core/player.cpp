@@ -1,7 +1,5 @@
 // Overtone playback features on Apple Music's own player (AMP.Services.Player / PlayQueue, a private WinRT
-// API projected from the installed app's metadata):
-//   - Smart Shuffle: a song from the user's own library after every three songs, marked with a dot
-//   - sleep timer and playback speed
+// API projected from the installed app's metadata): sleep timer and playback speed, and the hand-off to extras.
 // Every call is guarded: if Apple changes these interfaces the feature logs it and switches itself off.
 #include "pch.h"
 
@@ -9,10 +7,8 @@
 #include "discord.h"
 #include "extras.h"
 #include "log.h"
-#include "library.h"
 #include "player.h"
 
-#include <random>
 
 
 namespace amp = winrt::AMP::Services;
@@ -37,32 +33,26 @@ constexpr wchar_t kSparkle[] =
 
 struct Queue {
     uint64_t current = 0;
-    std::vector<uint64_t> next;  // what plays after the current song: "Playing Next" first, then the rest
+    std::vector<uint64_t> next;      // what plays after the current song: "Playing Next" first, then the rest
+    std::vector<uint64_t> autoplay;  // Apple's own Autoplay recommendations (the Next Autoplay section)
 };
 
 struct State {
-    DWORD thread = 0;  // the UI thread that owns the transport bar
+    DWORD thread = 0;  // the UI thread of Apple Music's main window, from Attach until Detach
     mud::DispatcherQueue dispatcher{nullptr};
+    // Smart Shuffle: a sparkle button that mixes Apple's own Autoplay picks into the queue every few songs.
     muxc::Panel host{nullptr};
     muxc::Button button{nullptr};
     muxc::PathIcon icon{nullptr};
     mux::Shapes::Ellipse dot{nullptr};
     Color accent{255, 250, 45, 72};
-    bool smart = false, busy = false, shuffleWasOn = true;
-    int every = 3;              // a library song after every `every` songs (Settings)
-    bool preferArtist = true;   // favour the artist that is playing (Settings)
-    std::vector<ot::library::Song> songs;  // the library, loaded when Smart Shuffle turns on
-    bool loading = false;
-    ULONGLONG loadFailedAt = 0;  // when the last library load came back empty
-    std::set<uint64_t> used;  // library songs already mixed in this time (by persistent id)
-    std::set<uint64_t> ours;  // queue items Smart Shuffle added
-    uint64_t pendingAfter = 0;            // the last song was queued after this item...
-    std::vector<uint64_t> pendingBefore;  // ...into a queue that held these
-    int pendingWaits = 0;
-    ampm::PlayQueueViewModel queueModel{nullptr};  // our own Up Next model, from Attach until Detach
-    winrt::event_token queueModelToken{};
+    bool smart = false, busy = false, shuffleWasOn = true, autoplayWasOn = false;
+    int every = 3;            // mix a song in after every `every` songs (Settings)
+    std::set<uint64_t> ours;  // queue items Smart Shuffle moved up (marked with the dot)
     amp::PlayQueue queue{nullptr};    // the queue subscribed to, from Attach until Detach
     winrt::event_token queueToken{};  // its EnginePlayQueueChanged
+    ampm::PlayQueueViewModel queueModel{nullptr};  // our own Up Next model; keeps the queue filled with the panel closed
+    winrt::event_token queueModelToken{};
     mud::DispatcherQueueTimer sleepTimer{nullptr};
     int sleepMinutes = 0;
     mud::DispatcherQueueTimer fadeTimer{nullptr};  // the sleep timer's last 30 seconds: volume down, then pause
@@ -96,6 +86,7 @@ Queue ReadQueue() {
             if (kind == amp::PlayQueueSectionKind::CurrentlyPlaying) q.current = id;
             else if (kind == amp::PlayQueueSectionKind::NextManuallyAdded) manual.push_back(id);
             else if (kind == amp::PlayQueueSectionKind::NextMain) main.push_back(id);
+            else if (kind == amp::PlayQueueSectionKind::NextAutoPlay) q.autoplay.push_back(id);
         }
     }
     q.next = std::move(manual);
@@ -116,8 +107,8 @@ Queue ReadQueue() {
 
 bool Contains(const std::vector<uint64_t>& v, uint64_t id) { return std::find(v.begin(), v.end(), id) != v.end(); }
 
-// Which queue item the next library song goes after: every `every` songs (the current one counts), never next
-// to one we already added. 0 = nothing to do yet. Pure, so `overtone selftest` can check it.
+// Which queue item the next mixed-in song goes after: every `every` songs (the current one counts), never next
+// to one we already moved. 0 = nothing to do yet. Pure, so `overtone selftest` can check it.
 uint64_t NextSlot(uint64_t current, const std::vector<uint64_t>& next, const std::set<uint64_t>& ours, int every) {
     int run = ours.count(current) ? 0 : 1;
     const size_t n = std::min(next.size(), kLookahead);
@@ -139,127 +130,15 @@ bool NextSlotSelfCheck() {
            NextSlot(1, {2, 3, 4, 5}, none, 2) == 2;             // every second song
 }
 
-// A library song not mixed in yet, favouring the artist that is playing. nullptr when the library is empty.
-const ot::library::Song* PickSong(const std::wstring& artist) {
-    if (g.songs.empty()) return nullptr;
-    if (g.used.size() >= g.songs.size()) g.used.clear();  // everything has had a turn
-    static std::mt19937 rng{std::random_device{}()};
-    std::vector<const ot::library::Song*> fresh, sameArtist;
-    for (const auto& song : g.songs) {
-        if (g.used.count(song.pid)) continue;
-        fresh.push_back(&song);
-        if (!artist.empty() && _wcsicmp(song.artist.c_str(), artist.c_str()) == 0) sameArtist.push_back(&song);
-    }
-    const auto& pool = g.preferArtist && !sameArtist.empty() && rng() % 2 ? sameArtist : fresh;
-    return pool[rng() % pool.size()];
-}
-
 void UpdateButton(uint64_t current) {
     if (!g.button) return;
     g.icon.Foreground(muxm::SolidColorBrush(g.smart ? g.accent : Color{0xB3, 255, 255, 255}));
     g.dot.Fill(muxm::SolidColorBrush(g.accent));
     const bool ours = g.smart && current && g.ours.count(current);
     g.dot.Visibility(ours ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-    muxc::ToolTipService::SetToolTip(g.button, winrt::box_value(ours      ? L"Smart Shuffle: mixed in from your library"
+    muxc::ToolTipService::SetToolTip(g.button, winrt::box_value(ours      ? L"Smart Shuffle: an Apple pick mixed in"
                                                               : g.smart ? L"Smart Shuffle is on"
                                                                         : L"Smart Shuffle"));
-}
-
-void Arrange();
-
-void LoadSongs() {
-    // shortcut: library mixing is off until a read that leaves Apple Music's own lists intact exists (a full read
-    // empties its playlists; an id-only read is rejected). Smart Shuffle still shuffles. Re-enable with that fix.
-    return;
-    if (g.loading) return;
-    if (g.loadFailedAt) return;  // one try each time Smart Shuffle is switched on: a failed read is never repeated
-    if (!ot::library::Connected()) {  // picked up the next time Apple Music talks to its library
-        static bool logged = false;
-        if (!logged) logged = true, Write(L"smart shuffle: waiting for Apple Music's library connection");
-        return;
-    }
-    g.loading = true;
-    ot::library::FetchSongs([](std::vector<ot::library::Song> songs) {
-        if (!g.dispatcher) return;
-        g.dispatcher.TryEnqueue([songs = std::move(songs)]() mutable {
-          try {
-            g.loading = false;
-            g.songs = std::move(songs);
-            g.loadFailedAt = g.songs.empty() ? GetTickCount64() : 0;
-            Write(L"smart shuffle: %zu song(s) in the library%s", g.songs.size(), g.songs.empty() ? L"; not trying again until Smart Shuffle is switched on again" : L"");
-            if (!g.songs.empty()) Arrange();
-          } catch (...) {
-            g.loading = false;
-          }
-        });
-    });
-}
-
-void Arrange() {
-    if (!g.smart || g.busy) return;
-    try {
-        auto player = amp::Player::Current();
-        if (!player) return;
-        const Queue q = ReadQueue();
-        if (g.pendingAfter) {  // find the song Apple just queued: new, right after where we put it
-            uint64_t added = 0;
-            if (g.pendingAfter == q.current) {
-                if (!q.next.empty() && !Contains(g.pendingBefore, q.next[0])) added = q.next[0];
-            } else if (auto at = std::find(q.next.begin(), q.next.end(), g.pendingAfter); at != q.next.end() && at + 1 != q.next.end()) {
-                if (!Contains(g.pendingBefore, at[1])) added = at[1];
-            }
-            if (added) {
-                g.ours.insert(added);
-                g.pendingAfter = 0;
-            } else if (++g.pendingWaits < 3) {
-                return;  // Apple has not shown it yet
-            } else {
-                Write(L"smart shuffle: the queued song did not show up where expected");
-                g.pendingAfter = 0;
-            }
-        }
-        for (auto it = g.ours.begin(); it != g.ours.end();)  // forget songs that played or were removed
-            it = (*it == q.current || Contains(q.next, *it)) ? std::next(it) : g.ours.erase(it);
-        UpdateButton(q.current);
-        if (g.songs.empty()) { LoadSongs(); return; }
-
-        const uint64_t after = NextSlot(q.current, q.next, g.ours, g.every);
-        if (!after) return;  // the next queue change brings us back
-        auto now = player.NowPlayingItem();
-        const ot::library::Song* song = PickSong(now ? std::wstring(now.Artist()) : std::wstring());
-        auto descriptor = song ? ot::library::SongDescriptor(song->pid) : nullptr;
-        if (!descriptor) { Write(L"smart shuffle: cannot describe a library song; turning off"); ot::player::SetSmartShuffle(false); return; }
-        amp::StartOrQueuePlaybackArgs args;
-        args.Action(amp::PlayOrQueueCommand::QueueAfterItem);
-        args.Items(winrt::single_threaded_vector<ampm::ContentDescriptor>({descriptor}));
-        args.QueueAfterPlayQueueItemID(after);
-        g.busy = true;
-        g.used.insert(song->pid);
-        g.pendingAfter = after;
-        g.pendingBefore = q.next;
-        g.pendingBefore.push_back(q.current);
-        g.pendingWaits = 0;
-        Write(L"smart shuffle: adding '%s' by '%s' after %llu", song->title.c_str(), song->artist.c_str(), after);
-        player.StartOrQueueLibraryPlaybackAsync(args).Completed([](auto const&, wf::AsyncStatus status) {
-            try {  // a background thread: an exception here would end Apple Music
-                g.dispatcher.TryEnqueue([status] {
-                    g.busy = false;
-                    if (status != wf::AsyncStatus::Completed) {
-                        g.pendingAfter = 0;
-                        Write(L"smart shuffle: Apple did not queue the song (status %d)", int(status));
-                        return;
-                    }
-                    Arrange();
-                });
-            } catch (...) {
-            }
-        });
-    } catch (winrt::hresult_error const& e) {
-        g.busy = false;
-        Fail(L"smart shuffle", e);
-    } catch (...) {
-        g.busy = false;
-    }
 }
 
 std::wstring ButtonXaml(double width, double height) {
@@ -281,6 +160,51 @@ std::wstring ButtonXaml(double width, double height) {
            L"</Grid></Button>";
 }
 
+// Mixes Apple's own Autoplay picks into the queue: after every `every` songs, moves the next Autoplay song up
+// into the Up Next list. Moving keeps the item's id, so a moved song is recognised next time (unlike a fresh
+// insert). Nothing is fetched from the library.
+void Arrange() {
+    if (!g.smart || g.busy) return;
+    try {
+        auto player = amp::Player::Current();
+        auto pq = amp::PlayQueue::Current();
+        if (!player || !pq) return;
+        // Only mix while music is actually playing: with the queue idle Apple renumbers it on every change.
+        if (auto state = player.PlayerState(); !state || !state.IsPlaying()) return;
+        const Queue q = ReadQueue();
+        if (!q.current) return;
+        for (auto it = g.ours.begin(); it != g.ours.end();)  // forget songs that played or were removed
+            it = (*it == q.current || Contains(q.next, *it)) ? std::next(it) : g.ours.erase(it);
+        UpdateButton(q.current);
+        if (q.autoplay.empty()) return;  // Apple has no recommendations to pull from yet
+        const uint64_t after = NextSlot(q.current, q.next, g.ours, g.every);
+        if (!after) return;  // the next queue change brings us back
+        const uint64_t song = q.autoplay.front();
+        g.busy = true;
+        g.ours.insert(song);
+        Write(L"smart shuffle: moving Apple pick %llu in after %llu", song, after);
+        pq.MovePlayQueueItemsAsync(winrt::single_threaded_vector<uint64_t>({song}), after).Completed(
+            [](auto const&, wf::AsyncStatus status) {
+                try {  // a background thread: an exception here would end Apple Music
+                    g.dispatcher.TryEnqueue([status] {
+                        g.busy = false;
+                        if (status != wf::AsyncStatus::Completed) {
+                            Write(L"smart shuffle: Apple did not move the song (status %d)", int(status));
+                            return;
+                        }
+                        Arrange();
+                    });
+                } catch (...) {
+                }
+            });
+    } catch (winrt::hresult_error const& e) {
+        g.busy = false;
+        Fail(L"smart shuffle", e);
+    } catch (...) {
+        g.busy = false;
+    }
+}
+
 }  // namespace
 
 namespace ot::player {
@@ -290,7 +214,7 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
         if (WrongThread()) return;
         Color c{};
         if (ot::ui::ParseColor(accent, c)) g.accent = c;
-        if (g.button) {
+        if (g.button) {  // already attached: just re-theme
             UpdateButton(0);
             return;
         }
@@ -308,29 +232,25 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
         g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
         g.host = host;
         g.button = button;
-        // Apple's PlayQueue only fills its sections while something listens to it (its queue panel does);
-        // subscribe for as long as Overtone is attached so Smart Shuffle can read the queue at any time.
+        // Apple's PlayQueue only fills its sections while something listens to it; subscribe for as long as
+        // Overtone is attached so Smart Shuffle can read the queue (and the Autoplay picks) at any time.
         if (auto pq = amp::PlayQueue::Current(); pq && !g.queue) {
             g.queueToken = pq.EnginePlayQueueChanged([](auto&&, auto&&) {
                 if (g.dispatcher) g.dispatcher.TryEnqueue([] { Arrange(); });
             });
             g.queue = pq;
         }
-        // Apple only keeps the queue filled in while its Up Next model exists (its panel creates one). Keep our
-        // own alive so Smart Shuffle works with the panel closed.
-        if (!g.queueModel) {
+        if (!g.queueModel) {  // Apple keeps the queue filled only while an Up Next model exists; keep our own alive
             g.queueModel = ampm::PlayQueueViewModel();
             g.queueModelToken = g.queueModel.PlayQueueViewModelSectionsChanged([](auto&&, auto&&) {
                 if (g.dispatcher) g.dispatcher.TryEnqueue([] { Arrange(); });
             });
         }
         g.every = std::clamp(_wtoi(ot::core::IniValue(L"smart-shuffle-every", L"3").c_str()), 2, 5);
-        g.preferArtist = ot::core::IniValue(L"smart-shuffle-artist", L"1") != L"0";
         UpdateButton(0);
         Write(L"Smart Shuffle button added next to shuffle");
-        // No ot::library::Connect(): it patches Apple's shared library connection, and the library mix that needs
-        // it is paused (see LoadSongs). Re-enable both together.
-        ot::extras::Attach(xamlRoot.ContentIslandEnvironment().AppWindowId());
+        auto environment = xamlRoot.ContentIslandEnvironment();  // null objects crash, they don't throw
+        ot::extras::Attach(environment ? environment.AppWindowId() : winrt::Microsoft::UI::WindowId{});
     } catch (winrt::hresult_error const& e) {
         Fail(L"adding the Smart Shuffle button", e);
     } catch (...) {
@@ -340,7 +260,6 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
 void Detach() {
     if (WrongThread()) return;
     SetSmartShuffle(false);
-    ot::library::Disconnect();  // nothing to undo while Connect is off; kept so re-enabling stays one line
     ot::extras::Detach();
     SetSleepTimer(0);
     try {
@@ -386,13 +305,6 @@ void SetSmartEvery(int songs) {
     ot::core::SetIniValue(L"smart-shuffle-every", std::to_wstring(g.every));
 }
 
-bool PreferArtist() { return g.preferArtist; }
-
-void SetPreferArtist(bool on) {
-    g.preferArtist = on;
-    ot::core::SetIniValue(L"smart-shuffle-artist", on ? L"1" : L"0");
-}
-
 void SetSmartShuffle(bool on) {
     if (WrongThread() || on == g.smart) return;
     try {
@@ -407,25 +319,24 @@ void SetSmartShuffle(bool on) {
             auto state = player.PlayerState();
             g.shuffleWasOn = state && state.ShuffleMode() != ampm::ShuffleMode::Off;
             if (!g.shuffleWasOn && state && state.CanShuffle()) player.SetShuffleModeAsync(ampm::ShuffleMode::Tracks);
+            g.autoplayWasOn = pq.AutoPlayEnabled();
+            if (!g.autoplayWasOn) pq.SetAutoPlayEnabledAsync(true);  // Autoplay feeds the picks we mix in
             g.smart = true;
-            // The song list is kept for the session: the engine sends each song's details only once per
-            // connection, so asking again returns ids without titles.
-            g.loadFailedAt = 0;
-            g.used.clear();
-            Write(L"smart shuffle on (shuffle was %s)", g.shuffleWasOn ? L"on" : L"off");
+            Write(L"smart shuffle on (shuffle was %s, autoplay was %s)", g.shuffleWasOn ? L"on" : L"off",
+                  g.autoplayWasOn ? L"on" : L"off");
             Arrange();
         } else {
             g.smart = false;
             g.busy = false;
-            g.pendingAfter = 0;
             std::vector<uint64_t> added;
             for (uint64_t id : ReadQueue().next)
                 if (g.ours.count(id)) added.push_back(id);
             const size_t removed = added.size();
             if (!added.empty()) pq.DeletePlayQueueItemsAsync(winrt::single_threaded_vector(std::move(added)));
             if (!g.shuffleWasOn) player.SetShuffleModeAsync(ampm::ShuffleMode::Off);  // as the user had it
+            if (!g.autoplayWasOn) pq.SetAutoPlayEnabledAsync(false);
             g.ours.clear();
-            Write(L"smart shuffle off (removed %zu added song(s))", removed);
+            Write(L"smart shuffle off (removed %zu mixed-in song(s))", removed);
         }
         UpdateButton(0);
     } catch (winrt::hresult_error const& e) {
@@ -582,8 +493,6 @@ void LogState() {
     Write(L"smart shuffle placement self-check: %s", NextSlotSelfCheck() ? L"ok" : L"FAILED");
     Write(L"extras self-check: %s", ot::extras::SelfCheck() ? L"ok" : L"FAILED");
     Write(L"discord self-check: %s", ot::discord::SelfCheck() ? L"ok" : L"FAILED");
-    Write(L"library self-check: %s; connected %s, %zu song(s) loaded", ot::library::SelfCheck() ? L"ok" : L"FAILED",
-          ot::library::Connected() ? L"yes" : L"no", g.songs.size());
     try {
         auto player = amp::Player::Current();
         auto pq = amp::PlayQueue::Current();
@@ -595,8 +504,8 @@ void LogState() {
                 Write(L"player: shuffle %d, can shuffle %d, rate %.2f", int(state.ShuffleMode()), int(state.CanShuffle()), state.TargetPlayRate());
         }
         const Queue q = ReadQueue();
-        Write(L"queue: current %llu, %zu coming up, %zu added by Smart Shuffle; Up Next model holds %d", q.current, q.next.size(),
-              g.ours.size(), g.queueModel && g.queueModel.QueuedItems() ? int(g.queueModel.QueuedItems().Size()) : -1);
+        Write(L"queue: current %llu, %zu coming up, %zu Apple picks, %zu mixed in by Smart Shuffle", q.current,
+              q.next.size(), q.autoplay.size(), g.ours.size());
     } catch (winrt::hresult_error const& e) {
         Fail(L"reading player state", e);
     }

@@ -44,7 +44,7 @@ if (-not (Test-Path "$gen\winrt\AMP.Services.h")) {
     Write-Host "Generating WinUI projection from $($pkg.PackageFullName)..."
     Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force "$cache\winmd", $gen | Out-Null
-    # WinUI / Windows App SDK metadata, plus Apple's AMP.* metadata for its player (Smart Shuffle etc.).
+    # WinUI / Windows App SDK metadata, plus Apple's AMP.* metadata for its player.
     # Generated locally from the installed app; never committed or shipped.
     Get-ChildItem $pkg.InstallLocation -Filter '*.winmd' | Where-Object Name -match '^(Microsoft|AMP)\.' | Copy-Item -Destination "$cache\winmd"
     $cppwinrt = Join-Path $env:WindowsSdkDir "bin\$sdkVer\x64\cppwinrt.exe"
@@ -80,17 +80,18 @@ if ($pchStale) {
         "/Fd$obj\core\core.pdb", "$root\src\core\pch.cpp"))
 }
 # 2. WinUI layer, 3. engine, then link
-Invoke-Tool 'ui.cpp, player.cpp, library.cpp, extras.cpp, discord.cpp' cl.exe ($common + $winrtInc + @('/c', '/MP', '/Yupch.h', "/Fp$pch", "/Fo$obj\core\",
-    "/Fd$obj\core\core.pdb", "$root\src\core\ui.cpp", "$root\src\core\player.cpp", "$root\src\core\library.cpp", "$root\src\core\extras.cpp", "$root\src\core\discord.cpp"))
+Invoke-Tool 'ui.cpp, player.cpp, extras.cpp, discord.cpp' cl.exe ($common + $winrtInc + @('/c', '/MP', '/Yupch.h', "/Fp$pch", "/Fo$obj\core\",
+    "/Fd$obj\core\core.pdb", "$root\src\core\ui.cpp", "$root\src\core\player.cpp", "$root\src\core\extras.cpp", "$root\src\core\discord.cpp"))
 Invoke-Tool 'engine' cl.exe ($common + @('/c', '/MP', "/Fo$obj\core\", "/Fd$obj\core\core.pdb",
     "$root\src\core\tap.cpp", "$root\src\core\theme.cpp"))
 Invoke-Tool 'overtone_core.dll' link.exe (@('/nologo', '/DLL', "/DEF:$root\src\core\core.def", '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF',
     "/OUT:$out\overtone_core.dll", "/PDB:$out\overtone_core.pdb", "$obj\core\pch.obj", "$obj\core\ui.obj",
-    "$obj\core\player.obj", "$obj\core\library.obj", "$obj\core\extras.obj", "$obj\core\discord.obj", "$obj\core\tap.obj", "$obj\core\theme.obj") + $libs)
+    "$obj\core\player.obj", "$obj\core\extras.obj", "$obj\core\discord.obj", "$obj\core\tap.obj", "$obj\core\theme.obj") + $libs)
 
 Invoke-Tool 'overtone.exe' cl.exe ($common + @("/Fo$obj\cli\", "/Fd$obj\cli\", "$root\src\cli\main.cpp",
     "/Fe$out\overtone.exe", '/link', '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF') + $libs)
 
+Remove-Item "$out\themes\*.css" -Force -ErrorAction SilentlyContinue  # drop themes deleted from source
 Copy-Item "$root\themes\*.css" "$out\themes\" -Force
 Write-Host ("Built {0} in {1:N1}s -> {2}" -f $config, $sw.Elapsed.TotalSeconds, $out) -ForegroundColor Green
 

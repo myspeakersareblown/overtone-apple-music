@@ -19,6 +19,8 @@ std::wstring ActiveThemeName();
 void SetActiveTheme(const std::wstring& name);  // writes overtone.ini and reloads
 void SetIniValue(const std::wstring& key, const std::wstring& value);  // other overtone.ini settings
 void RequestDetach();                           // same as `overtone detach`
+bool Preview();                                 // preview mode: account name and picture hidden
+void SetPreview(bool on);                        // for clean screenshots; not saved
 
 }  // namespace ot::core
 

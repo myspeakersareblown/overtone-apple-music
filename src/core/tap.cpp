@@ -102,6 +102,7 @@ std::unordered_map<InstanceHandle, std::wstring> g_annotations;  // dump text, f
 std::unordered_map<std::wstring, bool> g_warned;
 std::atomic<bool> g_attached{false};
 std::atomic<bool> g_paused{false};  // after `overtone restore`, until the next reload
+std::atomic<bool> g_preview{false};  // preview mode: hide the account name and picture for screenshots
 std::atomic<long> g_threadsPending{0};
 std::atomic<WPARAM> g_round{0};  // RunOnAllUiThreads round; answers carry it in wParam
 std::atomic<long> g_setOk{0}, g_setFailed{0};  // per-reload statistics for the log
@@ -147,6 +148,9 @@ std::wstring ReadIni(const std::wstring& key, const std::wstring& fallback) {
 bool LoadTheme() try {
     std::wstring name = ReadIni(L"theme", L"midnight");
     std::wstring text = name == L"none" ? L"" : ReadUtf8File(g_dataDir + L"\\themes\\" + name + L".css");
+    // Preview mode: hide the account name and picture so screenshots leak nothing. Appended to the theme so the
+    // existing engine applies and restores it; toggling changes the text, which forces a reload.
+    if (g_preview) text += L"\nTextBlock#lowerAccountName { Opacity: 0; }\nViewbox#UserIconBox { Opacity: 0; }\n";
     {
         std::lock_guard g(g_lock);
         if (g_theme && text == g_themeText && name == g_themeName) return false;
@@ -538,6 +542,7 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_OT_SMARTSHUFFLE:
         ot::player::ToggleSmartShuffle();
+        return 0;
         return 0;
     }
     } catch (...) {
@@ -959,6 +964,11 @@ void SetIniValue(const std::wstring& key, const std::wstring& value) {
 // The watcher sees overtone.ini change and reloads once; no explicit signal (that reloaded twice).
 void SetActiveTheme(const std::wstring& name) { SetIniValue(L"theme", name); }
 void RequestDetach() { SetEvent(g_evtDetach); }
+bool Preview() { return g_preview; }
+void SetPreview(bool on) {  // not persisted: a screenshot mode, off again next run
+    if (g_preview.exchange(on) == on) return;
+    SetEvent(g_evtReload);  // the tap thread reloads the theme with/without the hide rules
+}
 }  // namespace ot::core
 
 extern "C" HRESULT STDAPICALLTYPE DllGetClassObject(REFCLSID clsid, REFIID riid, void** ppv) {

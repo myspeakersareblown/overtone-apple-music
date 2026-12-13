@@ -40,6 +40,9 @@ struct State {
     bool lyrics = false;
     mux::Window window{nullptr};
     muxc::TextBlock line1{nullptr}, line2{nullptr};
+    muxc::Border quality{nullptr};         // the audio-quality badge in the window's corner
+    muxc::TextBlock qualityText{nullptr};
+    int shownFormat = -1;                  // the AudioFormat last shown on the badge (-1 = none yet)
     uint64_t song = 0;
     std::vector<Line> lines;  // this song's timed lines, from its TTML
     bool loaded = false;
@@ -61,9 +64,12 @@ struct State {
     bool discord = false;         // Discord status (off unless switched on in Settings)
     bool genreEq = false;
     std::wstring genre;           // the genre the equalizer was last set for
-    bool saved = false;           // the user's own equalizer setting, put back when genre EQ turns off
+    std::wstring preset;          // the preset last switched to
+    bool saved = false;           // the user's own equalizer setting, put back when the EQ turns off
     uint64_t originalPreset = 0;
     bool originalEnabled = false;
+    std::wstring customEq;         // the active Overtone EQ preset tag ("" = off); exclusive with genreEq
+    uint64_t customPreset = 0;     // persistent id of our "Overtone EQ" preset (0 = not created yet)
 };
 // Never destroyed: it holds Apple Music and XAML objects, which must not be released while the process exits.
 State& g = *new State();
@@ -93,6 +99,7 @@ void ResetShown() {
     g.lit = -1;
     g.runs.clear();
     g.shown2.clear();
+    g.shownFormat = -1;  // re-apply the quality badge on the next tick
 }
 
 // Fades an element in and lifts it a little, on the compositor (Apple's lyrics move the same way).
@@ -171,6 +178,32 @@ void StyleWindow() {
     c.A = static_cast<uint8_t>(c.A * 0.38);
     g.dim = mux::Media::SolidColorBrush(c);
     g.lit = -1;  // recolour the words on the next tick
+    g.shownFormat = -1;  // recolour the quality badge too
+}
+
+// Shows the current song's audio quality (Lossless, Hi-Res, Atmos...) in the window's corner, themed like the
+// lyrics; hidden for ordinary AAC. Only reads Apple's NowPlayingItem; nothing is changed.
+void UpdateQuality(const ampm::NowPlayingItem& now) {
+    if (!g.quality || !g.qualityText) return;
+    const int fmt = now ? static_cast<int>(now.AudioFormat()) : 0;
+    if (fmt == g.shownFormat) return;
+    g.shownFormat = fmt;
+    const wchar_t* label =
+        fmt == 1 ? L"LOSSLESS" : fmt == 2 ? L"HI-RES LOSSLESS" : fmt == 3 ? L"DOLBY ATMOS" :
+        fmt == 4 ? L"SPATIAL" : fmt == 5 ? L"SURROUND" : nullptr;  // 0 = Other (ordinary AAC)
+    if (!label) return g.quality.Visibility(mux::Visibility::Collapsed);
+    g.qualityText.Text(label);
+    g.quality.Visibility(mux::Visibility::Visible);
+    std::wstring tip(now.AudioFormatBitDepth());  // e.g. "24-bit"
+    if (const std::wstring rate(now.AudioFormatSampleRate()); !rate.empty())
+        tip += (tip.empty() ? L"" : L" / ") + rate;  // e.g. "24-bit / 192 kHz"
+    muxc::ToolTipService::SetToolTip(g.quality, tip.empty() ? nullptr : winrt::box_value(winrt::hstring(tip)));
+    auto text = g.lookText ? g.lookText : mux::Media::SolidColorBrush(winrt::Windows::UI::Color{255, 255, 255, 255});
+    g.qualityText.Foreground(text);
+    winrt::Windows::UI::Color c{255, 255, 255, 255};
+    if (auto solid = text.try_as<mux::Media::SolidColorBrush>()) c = solid.Color();
+    c.A = static_cast<uint8_t>(c.A * 0.14);  // a faint chip behind the text, in the theme's colour
+    g.quality.Background(mux::Media::SolidColorBrush(c));
 }
 
 void CloseWindow() {
@@ -180,6 +213,8 @@ void CloseWindow() {
     g.visible = false;
     if (g.timer) g.timer.Interval(std::chrono::milliseconds(250));
     g.line1 = g.line2 = nullptr;
+    g.quality = nullptr;
+    g.qualityText = nullptr;
     ForgetGlow();
     ResetShown();
     try {
@@ -199,7 +234,11 @@ void OpenWindow() {
                     L"TextTrimming=\"CharacterEllipsis\" Foreground=\"#FFFFFFFF\"/></Grid>"
                     L"<TextBlock x:Name=\"OvertoneLyricNext\" FontSize=\"16\" Opacity=\"0.55\" TextAlignment=\"Center\" "
                     L"TextTrimming=\"CharacterEllipsis\" Foreground=\"#FFFFFFFF\"/>"
-                    L"</StackPanel></Grid>")
+                    L"</StackPanel>"
+                    L"<Border x:Name=\"OvertoneQuality\" HorizontalAlignment=\"Right\" VerticalAlignment=\"Top\" "
+                    L"CornerRadius=\"4\" Padding=\"7,2\" Visibility=\"Collapsed\">"
+                    L"<TextBlock x:Name=\"OvertoneQualityText\" FontSize=\"11\" FontWeight=\"SemiBold\"/></Border>"
+                    L"</Grid>")
                     .as<muxc::Grid>();
     mux::Window window;
     window.Content(root);
@@ -223,10 +262,14 @@ void OpenWindow() {
     window.Closed([](auto&&, auto&&) {
         g.window = nullptr;
         g.line1 = g.line2 = nullptr;
+        g.quality = nullptr;
+        g.qualityText = nullptr;
         ResetShown();  // a reopened window starts blank, so the next tick must write both lines
     });
     g.line1 = root.FindName(L"OvertoneLyric").as<muxc::TextBlock>();
     g.line2 = root.FindName(L"OvertoneLyricNext").as<muxc::TextBlock>();
+    g.quality = root.FindName(L"OvertoneQuality").as<muxc::Border>();
+    g.qualityText = root.FindName(L"OvertoneQualityText").as<muxc::TextBlock>();
     // the glow (see State)
     try {
         ForgetGlow();  // a reopened window builds its own
@@ -403,6 +446,7 @@ void TickLyrics() {
         ResetShown();
         g.requested = false;
     }
+    UpdateQuality(now);  // self-gates: only does work when the format changes
     if (!g.loaded) {
         auto lyrics = now.LyricsInfo();
         if (lyrics && lyrics.HaveLyrics()) {
@@ -459,8 +503,14 @@ void TickGenre() {
     if (!now) return;
     const std::wstring genre(now.Genre());
     if (genre == g.genre) return;
+    // Switching the equalizer while a song is starting makes Apple's player skip ahead, so a quick skip became
+    // several. Wait until the song has really started; skipped-through songs never change the equalizer.
+    if (now.CurrentPosition() < std::chrono::seconds(2)) return;
     g.genre = genre;
-    UsePreset(ot::extras::PresetForGenre(genre));
+    std::wstring preset = ot::extras::PresetForGenre(genre);
+    if (preset == g.preset) return;  // same preset: nothing to switch
+    g.preset = preset;
+    UsePreset(preset);
 }
 
 void SaveUserEq() {
@@ -486,11 +536,96 @@ void RestoreUserEq() {
     if (!g.saved) return;
     g.saved = false;
     g.genre.clear();
+    g.preset.clear();
     auto player = amp::Player::Current();
     if (!player || !g.originalPreset) return;
     player.SetCurrentEQPresetAsync(g.originalPreset);
     player.SetCurrentEQPresetEnabledAsync(g.originalPreset, g.originalEnabled);
-    Write(L"genre EQ: your own equalizer setting is back");
+    Write(L"EQ: your own equalizer setting is back");
+}
+
+// Overtone's own EQ presets, built by combining Apple's built-in presets, so the band count and the level
+// scale are always Apple's own (no guessing). `cap` is the largest level Apple itself uses, the safe envelope.
+std::vector<int32_t> CustomLevels(const std::wstring& which, const std::vector<int32_t>& bass,
+                                  const std::vector<int32_t>& treble, const std::vector<int32_t>& vocal, int32_t cap) {
+    const size_t n = bass.size();
+    auto at = [](const std::vector<int32_t>& v, size_t i) { return i < v.size() ? v[i] : 0; };
+    std::vector<int32_t> out(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        double v = which == L"superbass" ? bass[i] * 1.6
+                 : which == L"vshape"    ? at(bass, i) + at(treble, i)
+                 : which == L"warm"      ? at(bass, i) - at(treble, i)
+                 : which == L"vocal"     ? at(vocal, i) * 1.4
+                                         : 0.0;
+        out[i] = static_cast<int32_t>(std::clamp(v, double(-cap), double(cap)));
+    }
+    return out;
+}
+
+// Applies an Overtone EQ preset: reads Apple's presets, builds ours from them, and makes it the current EQ.
+void ApplyCustom(const std::wstring& which) {
+    auto player = amp::Player::Current();
+    if (!player) return;
+    player.GetEQPresetsAsync().Completed([which](auto const& op, wf::AsyncStatus status) {
+        if (status != wf::AsyncStatus::Completed || !g.dispatcher) return;
+        try {  // a background thread: an exception here would end Apple Music
+        g.dispatcher.TryEnqueue([op, which] {
+            try {
+                auto player = amp::Player::Current();
+                if (!player || g.customEq != which) return;  // changed while we were loading
+                std::vector<int32_t> bass, treble, vocal;
+                amp::EQPreset ours{nullptr};
+                int32_t cap = 0;
+                for (auto const& p : op.GetResults()) {
+                    std::vector<int32_t> lv;
+                    if (auto levels = p.Levels())
+                        for (int32_t x : levels) { lv.push_back(x); cap = (std::max)(cap, static_cast<int32_t>(std::abs(x))); }
+                    const std::wstring name = Lower(std::wstring(p.Name()));
+                    if (name == L"bass booster") bass = lv;
+                    else if (name == L"treble booster") treble = lv;
+                    else if (name == L"vocal booster") vocal = lv;
+                    if (_wcsicmp(p.Name().c_str(), L"Overtone EQ") == 0) ours = p;
+                }
+                if (bass.empty()) { Write(L"custom EQ: no built-in presets to build from"); return; }
+                if (cap <= 0) cap = 12;
+                auto target = CustomLevels(which, bass, treble, vocal, cap);
+                if (ours) {  // reuse our one preset: just change its levels
+                    ours.Levels(winrt::single_threaded_vector(std::move(target)));
+                    player.SetEQPresetValuesAsync(ours);
+                    g.customPreset = ours.PersistentID();
+                    player.SetCurrentEQPresetAsync(g.customPreset);
+                    player.SetCurrentEQPresetEnabledAsync(g.customPreset, true);
+                    Write(L"custom EQ: %s", which.c_str());
+                } else {  // first use: create it, then make it current
+                    amp::EQPreset preset(L"Overtone EQ");
+                    preset.Levels(winrt::single_threaded_vector(std::move(target)));
+                    player.CreateEQPresetAsync(preset).Completed([which](auto const& cop, wf::AsyncStatus st) {
+                        if (st != wf::AsyncStatus::Completed || !g.dispatcher) return;
+                        try {
+                            const uint64_t id = cop.GetResults();
+                            g.dispatcher.TryEnqueue([id, which] {
+                                try {
+                                    auto pl = amp::Player::Current();
+                                    if (!pl || g.customEq != which) return;
+                                    g.customPreset = id;
+                                    pl.SetCurrentEQPresetAsync(id);
+                                    pl.SetCurrentEQPresetEnabledAsync(id, true);
+                                    Write(L"custom EQ: %s (created the preset)", which.c_str());
+                                } catch (...) {
+                                }
+                            });
+                        } catch (...) {
+                        }
+                    });
+                }
+            } catch (winrt::hresult_error const& e) {
+                Fail(L"custom EQ", e);
+            } catch (...) {
+            }
+        });
+        } catch (...) {
+        }
+    });
 }
 
 // ---------------------------------------------------------------- the shared timer
@@ -581,7 +716,7 @@ void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
         if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
         static bool watching = false;  // once per Apple Music: the window outlives detach and re-attach
         if (!watching) {
-            if (auto app = muw::AppWindow::GetFromWindowId(mainWindow)) {
+            if (auto app = mainWindow.Value ? muw::AppWindow::GetFromWindowId(mainWindow) : nullptr) {
                 app.Destroying([](auto&&, auto&&) {
                     try {
                         CloseWindow();
@@ -593,6 +728,7 @@ void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
         }
         if (ot::core::IniValue(L"floating-lyrics", L"0") == L"1") SetFloatingLyrics(true);
         if (ot::core::IniValue(L"genre-eq", L"0") == L"1") SetGenreEq(true);
+        if (const std::wstring eq = ot::core::IniValue(L"custom-eq", L""); !eq.empty()) SetCustomEq(eq);
         if (ot::core::IniValue(L"discord-status", L"0") == L"1") SetDiscord(true);
     } catch (...) {
     }
@@ -663,16 +799,45 @@ void SetGenreEq(bool on) {
         g.genreEq = on;
         ot::core::SetIniValue(L"genre-eq", on ? L"1" : L"0");
         if (on) {
+            if (!g.customEq.empty()) { g.customEq.clear(); ot::core::SetIniValue(L"custom-eq", L""); }  // exclusive
             SaveUserEq();
             g.genre.clear();
             TickGenre();
-        } else {
+        } else if (g.customEq.empty()) {
             RestoreUserEq();
         }
         UpdateTimer();
         Write(L"genre EQ %s", on ? L"on" : L"off");
     } catch (winrt::hresult_error const& e) {
         Fail(L"genre EQ", e);
+    } catch (...) {
+    }
+}
+
+std::wstring CustomEq() { return g.customEq; }
+
+void SetCustomEq(const std::wstring& which) {
+    try {
+        if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
+        if (which == g.customEq) return;
+        g.customEq = which;
+        ot::core::SetIniValue(L"custom-eq", which);
+        if (!which.empty()) {
+            if (g.genreEq) {  // exclusive with genre EQ: take over without putting the user's EQ back yet
+                g.genreEq = false;
+                ot::core::SetIniValue(L"genre-eq", L"0");
+                g.genre.clear();
+                g.preset.clear();
+                UpdateTimer();
+            }
+            SaveUserEq();
+            ApplyCustom(which);
+        } else if (!g.genreEq) {
+            RestoreUserEq();
+        }
+        Write(L"custom EQ %s", which.empty() ? L"off" : which.c_str());
+    } catch (winrt::hresult_error const& e) {
+        Fail(L"custom EQ", e);
     } catch (...) {
     }
 }

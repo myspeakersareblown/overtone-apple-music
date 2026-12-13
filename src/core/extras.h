@@ -24,6 +24,11 @@ void SetDiscord(bool on);
 bool GenreEq();
 void SetGenreEq(bool on);
 
+// Overtone's own EQ presets (Super Bass, V-Shape, Warm, Vocal), built from Apple's built-ins. "" = off.
+// Exclusive with the genre EQ: setting one clears the other.
+std::wstring CustomEq();
+void SetCustomEq(const std::wstring& which);
+
 // Pure helper, checked by `overtone selftest`: which preset name a genre maps to ("" = none).
 std::wstring PresetForGenre(const std::wstring& genre);
 bool SelfCheck();

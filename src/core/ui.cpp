@@ -118,6 +118,9 @@ struct UiState {
     int sampleCountdown = 0;                   // ticks left to re-sample the tint after a song change
     winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer artTimer{nullptr};
     std::wstring artUri;
+    // Preview mode: fake the sidebar playlist names for screenshots, with the real ones kept to restore.
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer previewTimer{nullptr};
+    std::vector<std::pair<muxc::TextBlock, winrt::hstring>> previewNames;
 
     std::vector<XamlSource> sources;
 };
@@ -454,7 +457,9 @@ struct ClearBackdrop : muxm::SystemBackdropT<ClearBackdrop> {
         }
         if (!m_compositor) m_compositor = winrt::Windows::UI::Composition::Compositor();
         target.SystemBackdrop(m_compositor.CreateColorBrush(Color{0, 0, 0, 0}));
-        m_hwnd = reinterpret_cast<HWND>(root.ContentIslandEnvironment().AppWindowId().Value);
+        auto environment = root ? root.ContentIslandEnvironment() : nullptr;  // null objects crash, they don't throw
+        if (!environment) return;
+        m_hwnd = reinterpret_cast<HWND>(environment.AppWindowId().Value);
         SetSeeThrough(m_hwnd, true);
     }
 
@@ -556,8 +561,8 @@ std::wstring PageXaml() {
            L"<StackPanel x:Name=\"OvertoneSettingsTab\" Visibility=\"Collapsed\" Spacing=\"6\" MaxWidth=\"720\" HorizontalAlignment=\"Left\">"
            L"<TextBlock Text=\"Smart Shuffle\" FontSize=\"20\" FontWeight=\"SemiBold\"/>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,8\" Text=\"Shuffles your queue and mixes in "
-           L"songs from your own library, like Spotify's Smart Shuffle. A dot under the sparkle button marks them; turning it off "
-           L"removes them again.\"/>"
+           L"Apple's own Autoplay picks every few songs, like Spotify's Smart Shuffle. A dot under the sparkle button marks them; "
+           L"turning it off removes them again.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneSmart\" Header=\"Smart Shuffle\"/>"
            L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\" Margin=\"0,6,0,0\">"
            L"<ComboBox x:Name=\"OvertoneEvery\" Header=\"Mix in a song\" MinWidth=\"190\">"
@@ -576,8 +581,15 @@ std::wstring PageXaml() {
            L"</StackPanel>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" Margin=\"0,6,0,0\" Text=\"The sleep timer fades the music out over its last 30 seconds.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
-           L"<ToggleSwitch x:Name=\"OvertoneGenreEq\" Header=\"Genre equalizer: switch the EQ preset to match each song's genre\"/>"
+           L"<ComboBox x:Name=\"OvertoneEq\" Header=\"Equalizer\" MinWidth=\"260\" Margin=\"0,12,0,0\">"
+           L"<ComboBoxItem Content=\"Off\" Tag=\"off\"/>"
+           L"<ComboBoxItem Content=\"Match the song's genre\" Tag=\"genre\"/>"
+           L"<ComboBoxItem Content=\"Super Bass\" Tag=\"superbass\"/>"
+           L"<ComboBoxItem Content=\"V-Shape\" Tag=\"vshape\"/>"
+           L"<ComboBoxItem Content=\"Warm\" Tag=\"warm\"/>"
+           L"<ComboBoxItem Content=\"Vocal Boost\" Tag=\"vocal\"/></ComboBox>"
            L"<ToggleSwitch x:Name=\"OvertoneDiscord\" Header=\"Discord status: show the song you're playing in Discord\"/>"
+           L"<ToggleSwitch x:Name=\"OvertonePreview\" Header=\"Preview mode: hide your account and fake the playlist names, for screenshots\"/>"
            L"<TextBlock Text=\"Overtone\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,10\" Text=\"Turning Overtone off puts "
            L"Apple Music back exactly as it was, until you run overtone.exe again.\"/>"
@@ -860,6 +872,10 @@ void InjectPage(UiState& s) {
                 st.syncing = false;
             }
         });
+    if (auto every = Named<muxc::ComboBox>(page, L"OvertoneEvery"))
+        every.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::player::SetSmartEvery(_wtoi(tagOf(sender).c_str()));
+        });
     if (auto sleep = Named<muxc::ComboBox>(page, L"OvertoneSleep"))
         sleep.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::player::SetSleepTimer(_wtoi(tagOf(sender).c_str()));
@@ -868,21 +884,25 @@ void InjectPage(UiState& s) {
         speed.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::player::SetSpeed(_wtof(tagOf(sender).c_str()));
         });
-    if (auto every = Named<muxc::ComboBox>(page, L"OvertoneEvery"))
-        every.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
-            if (!State().syncing) ot::player::SetSmartEvery(_wtoi(tagOf(sender).c_str()));
-        });
     if (auto lyrics = Named<muxc::ToggleSwitch>(page, L"OvertoneLyrics"))
         lyrics.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetFloatingLyrics(sender.as<muxc::ToggleSwitch>().IsOn());
         });
-    if (auto eq = Named<muxc::ToggleSwitch>(page, L"OvertoneGenreEq"))
-        eq.Toggled([](wf::IInspectable const& sender, auto&&) {
-            if (!State().syncing) ot::extras::SetGenreEq(sender.as<muxc::ToggleSwitch>().IsOn());
+    if (auto eq = Named<muxc::ComboBox>(page, L"OvertoneEq"))
+        eq.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
+            if (State().syncing) return;
+            const std::wstring tag = tagOf(sender);
+            if (tag == L"genre") ot::extras::SetGenreEq(true);
+            else if (tag.empty() || tag == L"off") { ot::extras::SetGenreEq(false); ot::extras::SetCustomEq(L""); }
+            else ot::extras::SetCustomEq(tag);  // a custom preset: clears genre EQ inside
         });
     if (auto discord = Named<muxc::ToggleSwitch>(page, L"OvertoneDiscord"))
         discord.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetDiscord(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
+    if (auto preview = Named<muxc::ToggleSwitch>(page, L"OvertonePreview"))
+        preview.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::core::SetPreview(sender.as<muxc::ToggleSwitch>().IsOn());
         });
     muxc::Grid::SetRowSpan(page, 16);
     muxc::Grid::SetColumnSpan(page, 16);
@@ -940,8 +960,14 @@ void ShowPage(UiState& s) {
     pick(L"OvertoneSpeed", ot::player::Speed());
     pick(L"OvertoneEvery", ot::player::SmartEvery());
     if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
-    if (auto eq = Named<muxc::ToggleSwitch>(s.page, L"OvertoneGenreEq")) eq.IsOn(ot::extras::GenreEq());
+    if (auto eq = Named<muxc::ComboBox>(s.page, L"OvertoneEq")) {
+        const std::wstring tag = ot::extras::GenreEq() ? L"genre" : ot::extras::CustomEq().empty() ? L"off" : ot::extras::CustomEq();
+        for (uint32_t i = 0; i < eq.Items().Size(); ++i)
+            if (auto item = eq.Items().GetAt(i).try_as<muxc::ComboBoxItem>();
+                item && std::wstring(winrt::unbox_value_or<winrt::hstring>(item.Tag(), L"")) == tag) { eq.SelectedIndex(int(i)); break; }
+    }
     if (auto discord = Named<muxc::ToggleSwitch>(s.page, L"OvertoneDiscord")) discord.IsOn(ot::extras::Discord());
+    if (auto preview = Named<muxc::ToggleSwitch>(s.page, L"OvertonePreview")) preview.IsOn(ot::core::Preview());
     s.syncing = false;
     s.frameLocal = s.frame.ReadLocalValue(mux::UIElement::VisibilityProperty());
     s.frame.Visibility(mux::Visibility::Collapsed);
@@ -1392,10 +1418,15 @@ bool OnElement(InstanceHandle h, const std::wstring& type, const std::wstring& n
             x.src = FromHandle(h).try_as<mux::Hosting::DesktopWindowXamlSource>();
             if (!x.src) return false;
             try {
-                x.window = GetAncestor(reinterpret_cast<HWND>(x.src.SiteBridge().WindowId().Value), GA_ROOT);
+                // A window still being set up has no site bridge yet. Calling through a null WinRT object is a
+                // crash, not an exception, so check before every step.
+                if (auto bridge = x.src.SiteBridge()) x.window = GetAncestor(reinterpret_cast<HWND>(bridge.WindowId().Value), GA_ROOT);
             } catch (...) {
             }
-            if (!x.window) Write(L"backdrop: a window without a handle is left alone");
+            if (!x.window) {
+                Write(L"backdrop: a window without a handle is left alone");
+                return false;
+            }
             s.sources.push_back(std::move(x));
             return true;
         }
@@ -1449,6 +1480,68 @@ void OnElementRemoved(InstanceHandle h) {
                     s.sources.end());
 }
 
+// ---- Preview mode: fake the sidebar playlist names so screenshots leak nothing ----
+
+constexpr const wchar_t* kDummyPlaylists[] = {
+    L"Late Night Drive", L"Gym Session", L"Focus Flow", L"Throwback Mix", L"Summer Nights",
+    L"Coding Beats", L"Rainy Day", L"Party Starters", L"Acoustic Mornings", L"Deep Cuts",
+};
+constexpr int kDummyCount = 10;
+
+// True when a sidebar item's data is a playlist (not Home, Radio, Library...).
+bool IsPlaylistItem(const mux::FrameworkElement& item) {
+    try {
+        if (auto dc = item.DataContext())
+            if (auto driven = dc.try_as<winrt::AMP::Services::CommonModels::IContentDescriptorDriven>())
+                if (auto d = driven.ContentDescriptor()) return d.IsPlaylist();
+    } catch (...) {
+    }
+    return false;
+}
+
+// Renames the real sidebar playlists to stable dummy names (by position) while Preview mode is on.
+void RenamePlaylists(UiState& s) {
+    if (!s.menuRepeater) return;
+    int idx = 0;
+    const int n = muxm::VisualTreeHelper::GetChildrenCount(s.menuRepeater);
+    for (int i = 0; i < n; ++i) {
+        auto item = muxm::VisualTreeHelper::GetChild(s.menuRepeater, i).try_as<mux::FrameworkElement>();
+        if (!item || !IsPlaylistItem(item)) continue;
+        auto host = FindNamed(item, L"ContentPresenter");
+        auto label = host ? FindLabel(host) : nullptr;
+        if (!label) continue;
+        const winrt::hstring dummy{kDummyPlaylists[idx++ % kDummyCount]};
+        if (label.Text() == dummy) continue;  // already faked
+        bool known = false;
+        for (auto& [lbl, orig] : s.previewNames)
+            if (lbl == label) { known = true; break; }
+        if (!known) s.previewNames.emplace_back(label, label.Text());  // remember the real name once
+        label.Text(dummy);
+    }
+}
+
+void RestorePlaylists(UiState& s) {
+    for (auto& [label, original] : s.previewNames)
+        try { if (label) label.Text(original); } catch (...) {}
+    s.previewNames.clear();
+}
+
+// Starts or stops the faking timer to match Preview mode. Called from ApplyTheme (SetPreview triggers a reload).
+void UpdatePreview(UiState& s) {
+    if (ot::core::Preview() && s.menuRepeater) {
+        RenamePlaylists(s);
+        if (!s.previewTimer) {
+            s.previewTimer = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().CreateTimer();
+            s.previewTimer.Interval(std::chrono::milliseconds(500));  // re-apply as rows refresh or scroll
+            s.previewTimer.Tick([](auto&&, auto&&) { try { RenamePlaylists(State()); } catch (...) {} });
+        }
+        s.previewTimer.Start();
+    } else {
+        if (s.previewTimer) s.previewTimer.Stop();
+        RestorePlaylists(s);
+    }
+}
+
 void ApplyTheme(const Theme& theme) {
     auto& s = State();
     try {
@@ -1469,6 +1562,7 @@ void ApplyTheme(const Theme& theme) {
                 s.artTimer.Stop();
             }
         }
+        UpdatePreview(s);  // fake or restore the sidebar playlist names (Preview mode)
     } catch (winrt::hresult_error const& e) {
         Write(L"Themes row/page failed: 0x%08X %s", static_cast<unsigned>(e.code()), e.message().c_str());
     } catch (...) {
@@ -1489,6 +1583,8 @@ void OpenThemesPage() {
 void Eject() {
     auto& s = State();
     ot::player::Detach();
+    if (s.previewTimer) s.previewTimer.Stop();
+    RestorePlaylists(s);  // put the real playlist names back if Preview mode was on
     StopArtwork(s);
     try { EjectPage(s); } catch (...) {}
     try { EjectRow(s); } catch (...) {}
@@ -1540,6 +1636,17 @@ std::wstring Describe(InstanceHandle h, const std::wstring& type) {
             out += buf + BrushText(bb);
         }
         if (fe.Opacity() < 1.0) { swprintf_s(buf, L" opacity=%.2f", fe.Opacity()); out += buf; }
+        // the data behind an element, where it starts (not repeated on every child that inherits it)
+        auto parent = muxm::VisualTreeHelper::GetParent(fe).try_as<mux::FrameworkElement>();
+        if (auto dc = fe.DataContext(); dc && (!parent || parent.DataContext() != dc)) {
+            out += L" dc=" + std::wstring(winrt::get_class_name(dc));
+            if (auto driven = dc.try_as<winrt::AMP::Services::CommonModels::IContentDescriptorDriven>())
+                if (auto d = driven.ContentDescriptor())
+                    out += L" desc=" + std::wstring(winrt::AMP::Services::CommonModels::ContentDescriptor::SerializeContentDescriptors(
+                                           winrt::single_threaded_vector<winrt::AMP::Services::CommonModels::ContentDescriptor>({d}).GetView()));
+            if (auto items = fe.try_as<muxc::ItemsControl>(); items && items.ItemsSource())
+                out += L" source=" + std::wstring(winrt::get_class_name(items.ItemsSource()));
+        }
         return out;
     } catch (...) {
     }
