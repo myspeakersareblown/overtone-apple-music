@@ -4,15 +4,43 @@
 
 **Themes and extras for the Apple Music app on Windows.**
 
-34 themes · see-through glass · floating lyrics · Discord status · genre EQ · sleep timer
+31 themes · see-through glass · floating lyrics · Discord status · equalizer · smart shuffle
+
+[Install](#install) · [Features](#features) · [Make a theme](#make-your-own-theme) · [Releases](../../releases)
+
+![Overtone in action](docs/images/demo.gif)
+
+<!-- Drop a 3-5s GIF at docs/images/demo.gif: switch a couple of themes, show the floating lyrics and the glass effect. -->
 
 </div>
 
 Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick a theme from the new
-**Themes** row in Apple Music's sidebar and the whole app changes instantly. Nothing is installed or patched,
-and one click puts Apple Music back exactly as it was.
+**Themes** row in Apple Music's sidebar and the whole app changes instantly — no patching, no installer.
+
+- **Reversible** — one click puts Apple Music back exactly as it was.
+- **No account access, no telemetry** — it only restyles the window, on your PC.
+- **Open source** (GPL-3.0) — read every line.
 
 > Not affiliated with or endorsed by Apple. Apple Music updates can break it; use at your own risk.
+
+## Themes
+
+<table>
+<tr>
+<td align="center"><img src="docs/images/catppuccin.png" width="250"><br><sub><b>Catppuccin</b></sub></td>
+<td align="center"><img src="docs/images/synthwave.png" width="250"><br><sub><b>Synthwave</b></sub></td>
+<td align="center"><img src="docs/images/nord.png" width="250"><br><sub><b>Nord</b></sub></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/images/tokyonight.png" width="250"><br><sub><b>Tokyo Night</b></sub></td>
+<td align="center"><img src="docs/images/oled.png" width="250"><br><sub><b>OLED Black</b></sub></td>
+<td align="center"><img src="docs/images/cyberpunk.png" width="250"><br><sub><b>Cyberpunk</b></sub></td>
+</tr>
+</table>
+
+31 themes in all — Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave, Cyberpunk, OLED
+Black, High Contrast and more — switched live from the **Themes** row in the sidebar. Want glass? Any theme can
+be [made see-through](#make-your-own-theme).
 
 ## Install
 
@@ -29,18 +57,21 @@ Windows SmartScreen may warn about the download because it isn't code-signed; th
 ## Features
 
 **Look**
-- **34 themes** that switch instantly: Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave,
-  Cyberpunk, OLED Black, High Contrast and more.
-- **Liquid Glass** themes make the window see-through, with frosted panes tinted by the album cover.
-- Everything follows the theme: sidebar, pages, song rows, buttons, switches, sliders and pop-ups.
+- **31 themes** that switch instantly, covering the whole app: sidebar, pages, song rows, buttons, switches,
+  sliders and pop-ups.
+- **See-through glass** — any theme can turn the window into frosted acrylic, tinted live by the album cover.
+  None ship by default; it's one line in [your own theme](#make-your-own-theme).
 
 **Listening**
-- **Floating lyrics**: an always-on-top window with the line being sung, each word glowing as it's sung.
+- **Smart Shuffle**: a sparkle button next to shuffle that mixes Apple's own Autoplay picks into your queue
+  every few songs, like Spotify's Smart Shuffle. A dot marks the added songs; turning it off removes them.
+- **Floating lyrics**: an always-on-top window with the line being sung, each word glowing as it's sung. It also
+  shows a small badge for Lossless, Hi-Res or Dolby Atmos tracks.
 - **Discord status** (off by default): "Listening to Apple Music" with the song, artist, cover and progress.
   Covers are looked up by song and artist in Apple's public iTunes Search.
-- **Genre EQ**: the equalizer switches to a preset that suits each song's genre.
+- **Equalizer**: match the preset to each song's genre automatically, or pick an Overtone preset — Super Bass,
+  V-Shape, Warm or Vocal Boost — built from Apple's own presets.
 - **Sleep timer** with a gentle fade-out, and **playback speed** from 0.75x to 1.5x.
-- **Smart Shuffle**: a sparkle button next to shuffle. Mixing in songs from your library is paused for now.
 
 All of it is in the **Settings** tab of the Themes page, and every setting is remembered.
 
@@ -66,9 +97,12 @@ Grid#PaneRoot { Background: linear(165, #30FFFFFF, #10FFFFFF); CornerRadius: 24;
 Grid#PageRoot { Background: artwork(0.6); }      /* the playing song's cover */
 ```
 
+**Glass:** set `@backdrop: acrylic;` and paint elements with `acrylic(#tint, tintOpacity, luminosity)` to make
+the window see-through and frosted. `artwork(opacity)` tints it with the playing cover.
+
 **Values:** `#AARRGGBB` colours, `transparent`, `linear(angle, c1, c2, ...)`, `radial(c1, c2, ...)`,
-`acrylic(#tint, tintOpacity, luminosity)` for frosted glass, `artwork(opacity)` for the cover, and anything
-XAML accepts for the property (`12` corner radius, `0,0,1,0` thickness, font names...). Later rules win.
+`acrylic(...)`, `artwork(opacity)`, and anything XAML accepts for the property (`12` corner radius,
+`0,0,1,0` thickness, font names...). Later rules win.
 
 **Useful elements:** `Grid#PageRoot` (window), `SplitView#RootSplitView > Grid > Grid#PaneRoot` (sidebar),
 `Grid#TransportBar` (player bar), `NowPlayingControl#LCD` (now playing), `Frame#ContentFrame` (pages).
@@ -77,6 +111,9 @@ XAML accepts for the property (`12` corner radius, `0,0,1,0` thickness, font nam
 `@bg @pane @bar @card @text @accent`.
 
 </details>
+
+**Made a theme you like?** Open a pull request or post it in [Discussions](../../discussions) — good ones get
+added to the gallery.
 
 ## How it works
 
@@ -93,7 +130,7 @@ Music installed.
 ```powershell
 .\build.ps1                          # build -> build\Release
 .\build.ps1 -Run                     # build, then attach
-.\build.ps1 -Package -Version 0.2.2  # build and zip a release into dist\
+.\build.ps1 -Package -Version 0.2.4  # build and zip a release into dist\
 ```
 
 The WinUI and Apple Music API headers are generated from your installed Apple Music, once per version.
