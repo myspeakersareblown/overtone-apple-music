@@ -739,10 +739,11 @@ void Detach() {
         if (g.timer) g.timer.Stop();
         CloseWindow();
         g.lyrics = false;
-        if (g.genreEq) RestoreUserEq();
+        if (g.genreEq || !g.customEq.empty()) RestoreUserEq();  // put the user's own EQ back, custom or genre
         if (g.discord) ot::discord::Clear();
         g.discord = false;
         g.genreEq = false;
+        g.customEq.clear();
     } catch (...) {
     }
 }
