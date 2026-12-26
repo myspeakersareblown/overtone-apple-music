@@ -24,13 +24,27 @@ void SetDiscord(bool on);
 bool GenreEq();
 void SetGenreEq(bool on);
 
-// Overtone's own EQ presets (Super Bass, V-Shape, Warm, Vocal), built from Apple's built-ins. "" = off.
-// Exclusive with the genre EQ: setting one clears the other.
+// Overtone's own 10-band equalizer. What is on: "" = off, "superbass"/"vshape"/"warm"/"vocal" = built in,
+// "user:Name" = saved by the user, "custom" = the sliders as they are. Exclusive with the genre EQ.
 std::wstring CustomEq();
 void SetCustomEq(const std::wstring& which);
+constexpr double kEqMax = 12.0;              // dB, up and down
+using EqLevels = std::array<double, 11>;     // dB: the preamp, then 32 64 125 250 500 1K 2K 4K 8K 16K Hz
+EqLevels Eq();
+void SetEq(const EqLevels& levels);          // turns the equalizer on as "custom"
+bool EqBypass();                             // hear the song without it for a moment; not saved
+void SetEqBypass(bool on);
+std::vector<std::wstring> SavedEqs();
+bool SaveEq(const std::wstring& name);       // the current levels, under that name; false: no usable name
+void DeleteEq();                             // the saved preset that is on
+
+void SongChanged();  // Apple Music announced a change: look now instead of at the next tick
+// A .lrc file of the timed lines in Apple's lyrics; "" when there are none. Title and artist may be empty.
+std::wstring LyricsFile(const std::wstring& ttml, const std::wstring& title, const std::wstring& artist);
 
 // Pure helper, checked by `overtone selftest`: which preset name a genre maps to ("" = none).
 std::wstring PresetForGenre(const std::wstring& genre);
 bool SelfCheck();
+void LogEq();  // the levels Apple Music has stored, for `overtone selftest`
 
 }  // namespace ot::extras

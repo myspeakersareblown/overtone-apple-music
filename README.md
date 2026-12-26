@@ -57,7 +57,7 @@ Windows SmartScreen may warn about the download because it isn't code-signed; th
 
 **Look**
 - **31 themes** that switch instantly, covering the whole app: sidebar, pages, song rows, buttons, switches,
-  sliders and pop-ups.
+  sliders, pop-ups, the MiniPlayer, the fullscreen player and word-by-word lyrics.
 - **See-through glass** — any theme can turn the window into frosted acrylic, tinted live by the album cover.
   None ship by default; it's one line in [your own theme](#make-your-own-theme).
 
@@ -66,13 +66,21 @@ Windows SmartScreen may warn about the download because it isn't code-signed; th
   every few songs, like Spotify's Smart Shuffle. A dot marks the added songs; turning it off removes them.
 - **Floating lyrics**: an always-on-top window with the line being sung, each word glowing as it's sung. It also
   shows a small badge for Lossless, Hi-Res or Dolby Atmos tracks.
-- **Discord status** (off by default): "Listening to Apple Music" with the song, artist, cover and progress.
+- **Discord status** (off by default): "Listening to" your song, with the artist, cover and progress.
   Covers are looked up by song and artist in Apple's public iTunes Search.
-- **Equalizer**: match the preset to each song's genre automatically, or pick an Overtone preset — Super Bass,
-  V-Shape, Warm or Vocal Boost — built from Apple's own presets.
+- **Equalizer**: a full 10-band equalizer with a preamp, live curve, bypass and your own saved presets. Start from
+  Super Bass, V-Shape, Warm or Vocal Boost, or let it match each song's genre.
+- **Music visualizer** (off by default): in the player bar, in its own floating window that stays on top, or both.
+  Six styles (bars, falling peaks, mirror, LED blocks, wave, circle) and eight color sets, including your theme's
+  color and the album cover's. It listens only to Apple Music, on your PC, and records nothing.
+- **Animated artwork** (off by default): the album cover moving behind the lyrics and Playing Next.
+- **This song menu** in the player bar: add it to your library, download it, or save its synced lyrics as a `.lrc` file.
+- **Playback problems explained**: when a song is stuck, Overtone says why and offers to skip it.
+- **Playback settings and quick toggles**: Apple Music's own streaming quality, Dolby Atmos, crossfade length, Sound
+  Enhancer strength, Sound Check, listening history, lyric translations, animated artwork and more, in one place.
 - **Sleep timer** with a gentle fade-out, and **playback speed** from 0.75x to 1.5x.
 
-All of it is in the **Settings** tab of the Themes page, and every setting is remembered.
+All of it is in the **Equalizer** and **Settings** tabs of the Themes page, and every setting is remembered.
 
 ## Make your own theme
 
@@ -104,7 +112,8 @@ the window see-through and frosted. `artwork(opacity)` tints it with the playing
 `0,0,1,0` thickness, font names...). Later rules win.
 
 **Useful elements:** `Grid#PageRoot` (window), `SplitView#RootSplitView > Grid > Grid#PaneRoot` (sidebar),
-`Grid#TransportBar` (player bar), `NowPlayingControl#LCD` (now playing), `Frame#ContentFrame` (pages).
+`Grid#TransportBar` (player bar), `NowPlayingControl#LCD` (now playing), `Frame#ContentFrame` (pages),
+`MiniPlayerPage > Grid`, `FullScreenPlayerPage > Grid`, and `KaraokeLyricsLine` with `SungColor` and `UnsungColor`.
 
 `@accent` also recolours switches, toggles and progress bars. The theme cards preview
 `@bg @pane @bar @card @text @accent`.

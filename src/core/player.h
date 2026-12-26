@@ -6,6 +6,7 @@
 namespace ot::ui {
 winrt::Microsoft::UI::Xaml::FrameworkElement FindNamed(const winrt::Microsoft::UI::Xaml::DependencyObject& root,
                                                        const wchar_t* name, int depth = 0);
+void SongChanged();  // repaints artwork() at once instead of at the next poll
 bool ParseColor(const std::wstring& raw, winrt::Windows::UI::Color& c);  // #RRGGBB, #AARRGGBB, transparent
 }
 

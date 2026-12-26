@@ -2,6 +2,7 @@
 //   - lyrics: NowPlayingItem.LyricsInfo -> LyricsSongInfo.LinesAtTime(CurrentPosition) gives the line being sung;
 //     the window is a WinUI window of our own on Apple Music's UI thread, always on top, draggable anywhere.
 //   - genre EQ: on each new song, Apple's equalizer switches to the built-in preset named after its genre.
+//   - Overtone's own 10-band EQ: one Apple preset ("Overtone EQ") whose bands follow the Equalizer tab.
 #include "pch.h"
 
 #include <winrt/Microsoft.UI.Xaml.Documents.h>
@@ -10,6 +11,7 @@
 #include "discord.h"
 #include "extras.h"
 #include "log.h"
+#include "vizview.h"
 
 namespace amp = winrt::AMP::Services;
 namespace ampm = winrt::AMP::Services::CommonModels;
@@ -21,6 +23,8 @@ namespace muw = winrt::Microsoft::UI::Windowing;
 using ot::log::Write;
 
 namespace {
+
+void UpdateTimer();
 
 struct Word {
     int64_t start = 0, end = 0;  // milliseconds
@@ -35,7 +39,7 @@ struct Line {
 
 struct State {
     mud::DispatcherQueue dispatcher{nullptr};
-    mud::DispatcherQueueTimer timer{nullptr};  // while either feature is on: 4 ticks a second, 20 while lyrics show
+    mud::DispatcherQueueTimer timer{nullptr};  // while a feature is on: once a second, 20 times while lyrics show
 
     bool lyrics = false;
     mux::Window window{nullptr};
@@ -69,7 +73,14 @@ struct State {
     uint64_t originalPreset = 0;
     bool originalEnabled = false;
     std::wstring customEq;         // the active Overtone EQ preset tag ("" = off); exclusive with genreEq
-    uint64_t customPreset = 0;     // persistent id of our "Overtone EQ" preset (0 = not created yet)
+    uint64_t customPreset = 0;     // persistent id of our "Overtone EQ" preset (0 = not looked up yet)
+    ot::extras::EqLevels eq{};     // what the Equalizer tab shows
+    std::map<std::wstring, ot::extras::EqLevels> eqSaved;  // the user's own presets, by name
+    std::array<int32_t, 11> eqSent{};  // the levels Apple Music has now, see AppleLevels
+    winrt::AMP::Services::EQPreset eqPreset{nullptr};  // our preset as Apple gave it, to save levels with
+    int eqEnabled = -1;            // what we last told Apple: 1 on, 0 bypassed, -1 our preset is not current yet
+    bool eqBypass = false, eqFinding = false, eqDirty = false;
+    mud::DispatcherQueueTimer eqTimer{nullptr}, eqSaveTimer{nullptr};
 };
 // Never destroyed: it holds Apple Music and XAML objects, which must not be released while the process exits.
 State& g = *new State();
@@ -513,20 +524,67 @@ void TickGenre() {
     UsePreset(preset);
 }
 
+// Runs `work` on the UI thread. For async results, which arrive on a background thread, where an exception
+// would end Apple Music.
+template <typename F>
+void OnUi(F work) {
+    try {
+        if (!g.dispatcher) return;
+        g.dispatcher.TryEnqueue([work] {
+            try {
+                work();
+            } catch (winrt::hresult_error const& e) {
+                Fail(L"equalizer", e);
+            } catch (...) {
+            }
+        });
+    } catch (...) {
+    }
+}
+
+// Writes to the log when Apple Music turns a change down, which it otherwise does silently.
+void LogRefusal(const wf::IAsyncAction& action, const wchar_t* what) {
+    if (!action) return;
+    action.Completed([what](auto const& done, wf::AsyncStatus status) {
+        try {
+            if (status == wf::AsyncStatus::Error) Write(L"equalizer: %s failed: 0x%08X", what, static_cast<unsigned>(done.ErrorCode()));
+        } catch (...) {
+        }
+    });
+}
+
+// Remembers the user's own equalizer setting, in overtone.ini too: Apple Music usually quits with our preset still
+// on, and the next start must not take that for the user's.
 void SaveUserEq() {
     if (g.saved) return;
     auto player = amp::Player::Current();
     if (!player) return;
     g.saved = true;
-    player.GetCurrentEQPresetAsync().Completed([](auto const& op, wf::AsyncStatus status) {
-        try {  // runs on a background thread: an exception here would end Apple Music
-            if (status == wf::AsyncStatus::Completed) g.originalPreset = op.GetResults();
-        } catch (...) {
-        }
-    });
-    player.GetEQEnabledAsync().Completed([](auto const& op, wf::AsyncStatus status) {
+    g.originalPreset = 0;
+    if (const std::wstring kept = ot::core::IniValue(L"eq-original", L""); !kept.empty()) {
+        wchar_t* rest = nullptr;
+        g.originalPreset = wcstoull(kept.c_str(), &rest, 10);
+        g.originalEnabled = wcscmp(rest, L",1") == 0;
+        return;
+    }
+    // both are asked for now, before our own preset can become the answer
+    auto enabled = player.GetEQEnabledAsync();
+    player.GetCurrentEQPresetAsync().Completed([enabled](auto const& op, wf::AsyncStatus status) {
         try {
-            if (status == wf::AsyncStatus::Completed) g.originalEnabled = op.GetResults();
+            if (status != wf::AsyncStatus::Completed) return;
+            const uint64_t id = op.GetResults();
+            enabled.Completed([id](auto const& on, wf::AsyncStatus st) {
+                try {
+                    if (st != wf::AsyncStatus::Completed) return;
+                    OnUi([id, on = on.GetResults()] {
+                        if (!g.saved) return;
+                        g.originalPreset = id;
+                        g.originalEnabled = on;
+                        ot::core::SetIniValue(L"eq-original", std::to_wstring(id) + (on ? L",1" : L",0"));
+                    });
+                } catch (...) {
+                }
+            });
         } catch (...) {
         }
     });
@@ -534,98 +592,234 @@ void SaveUserEq() {
 
 void RestoreUserEq() {
     if (!g.saved) return;
-    g.saved = false;
     g.genre.clear();
     g.preset.clear();
     auto player = amp::Player::Current();
-    if (!player || !g.originalPreset) return;
-    player.SetCurrentEQPresetAsync(g.originalPreset);
-    player.SetCurrentEQPresetEnabledAsync(g.originalPreset, g.originalEnabled);
+    if (!player) return;
+    g.saved = false;
+    ot::core::SetIniValue(L"eq-original", L"");
+    if (g.originalPreset) {
+        player.SetCurrentEQPresetAsync(g.originalPreset);
+        player.SetCurrentEQPresetEnabledAsync(g.originalPreset, g.originalEnabled);
+    } else if (g.customPreset) {
+        player.SetCurrentEQPresetEnabledAsync(g.customPreset, false);  // the user had none: at least ours goes off
+    }
     Write(L"EQ: your own equalizer setting is back");
 }
 
-// Overtone's own EQ presets, built by combining Apple's built-in presets, so the band count and the level
-// scale are always Apple's own (no guessing). `cap` is the largest level Apple itself uses, the safe envelope.
-std::vector<int32_t> CustomLevels(const std::wstring& which, const std::vector<int32_t>& bass,
-                                  const std::vector<int32_t>& treble, const std::vector<int32_t>& vocal, int32_t cap) {
-    const size_t n = bass.size();
-    auto at = [](const std::vector<int32_t>& v, size_t i) { return i < v.size() ? v[i] : 0; };
-    std::vector<int32_t> out(n, 0);
-    for (size_t i = 0; i < n; ++i) {
-        double v = which == L"superbass" ? bass[i] * 1.6
-                 : which == L"vshape"    ? at(bass, i) + at(treble, i)
-                 : which == L"warm"      ? at(bass, i) - at(treble, i)
-                 : which == L"vocal"     ? at(vocal, i) * 1.4
-                                         : 0.0;
-        out[i] = static_cast<int32_t>(std::clamp(v, double(-cap), double(cap)));
+// ---------------------------------------------------------------- Overtone's 10-band equalizer
+
+using ot::extras::EqLevels;
+using ot::extras::kEqMax;
+
+// dB: the preamp, then 32 64 125 250 500 1K 2K 4K 8K 16K Hz
+const struct { const wchar_t* tag; EqLevels levels; } kBuiltInEq[] = {
+    {L"superbass", {0, 8, 7, 5.5, 3, 1, 0, 0, 0, 0, 0}},
+    {L"vshape", {0, 5, 4, 2.5, 0.5, -1.5, -2, -0.5, 2, 3.5, 5}},
+    {L"warm", {0, 3, 3, 2.5, 1.5, 0.5, 0, -1, -2, -2.5, -3}},
+    {L"vocal", {0, -2, -2.5, -2, 0.5, 3, 4, 4, 2.5, 0.5, -1}},
+};
+
+std::wstring FormatEq(const EqLevels& eq) {
+    std::wstring out;
+    for (double v : eq) {
+        wchar_t part[16];
+        swprintf_s(part, L"%.1f", v);
+        out += (out.empty() ? L"" : L",") + std::wstring(part);
     }
     return out;
 }
 
-// Applies an Overtone EQ preset: reads Apple's presets, builds ours from them, and makes it the current EQ.
-void ApplyCustom(const std::wstring& which) {
-    auto player = amp::Player::Current();
-    if (!player) return;
-    player.GetEQPresetsAsync().Completed([which](auto const& op, wf::AsyncStatus status) {
-        if (status != wf::AsyncStatus::Completed || !g.dispatcher) return;
-        try {  // a background thread: an exception here would end Apple Music
-        g.dispatcher.TryEnqueue([op, which] {
+// Exactly 11 numbers, or false: the file can be edited by hand.
+bool ParseEq(const std::wstring& text, EqLevels& out) {
+    EqLevels eq{};
+    size_t n = 0;
+    std::wistringstream in(text);
+    for (std::wstring part; std::getline(in, part, L',');) {
+        wchar_t* end = nullptr;
+        const double v = wcstod(part.c_str(), &end);
+        if (n == eq.size() || end == part.c_str() || !std::isfinite(v)) return false;
+        eq[n++] = std::clamp(v, -kEqMax, kEqMax);
+    }
+    if (n != eq.size()) return false;
+    out = eq;
+    return true;
+}
+
+// Saved presets share one overtone.ini line: name|levels;name|levels
+std::wstring FormatSaved(const std::map<std::wstring, EqLevels>& saved) {
+    std::wstring out;
+    for (auto const& [name, eq] : saved) out += (out.empty() ? L"" : L";") + name + L"|" + FormatEq(eq);
+    return out;
+}
+
+std::map<std::wstring, EqLevels> ParseSaved(const std::wstring& text) {
+    std::map<std::wstring, EqLevels> out;
+    std::wistringstream in(text);
+    for (std::wstring part; std::getline(in, part, L';');) {
+        const size_t bar = part.find(L'|');
+        EqLevels eq{};
+        if (bar != std::wstring::npos && bar > 0 && ParseEq(part.substr(bar + 1), eq)) out[part.substr(0, bar)] = eq;
+    }
+    return out;
+}
+
+// A preset name without the characters the file uses, or the spaces around it.
+std::wstring CleanEqName(std::wstring name) {
+    name.erase(std::remove_if(name.begin(), name.end(), [](wchar_t c) { return c < 32 || c == L'|' || c == L';'; }), name.end());
+    while (!name.empty() && name.front() == L' ') name.erase(name.begin());
+    if (name.size() > 40) name.resize(40);
+    while (!name.empty() && name.back() == L' ') name.pop_back();
+    return name;
+}
+
+// Apple's own form: hundredths of a dB, in the same order as ours (the preamp, then the bands).
+std::array<int32_t, 11> AppleLevels(const EqLevels& eq) {
+    std::array<int32_t, 11> out{};
+    for (size_t i = 0; i < eq.size(); ++i) out[i] = static_cast<int32_t>(std::lround(eq[i] * 100));
+    return out;
+}
+
+bool EqLevelsFor(const std::wstring& tag, EqLevels& out) {
+    for (auto const& preset : kBuiltInEq)
+        if (tag == preset.tag) { out = preset.levels; return true; }
+    if (tag.rfind(L"user:", 0) == 0) {
+        auto it = g.eqSaved.find(tag.substr(5));
+        if (it == g.eqSaved.end()) return false;
+        out = it->second;
+        return true;
+    }
+    if (tag != L"custom") return false;
+    ParseEq(ot::core::IniValue(L"eq-bands", L""), out);  // nothing saved yet: start from what is showing
+    return true;
+}
+
+void PushEq();
+
+void QueueEq() {  // at most one update every 60 ms while a slider moves
+    if (!g.eqTimer) {
+        if (!g.dispatcher) return;
+        g.eqTimer = g.dispatcher.CreateTimer();
+        g.eqTimer.Interval(std::chrono::milliseconds(60));
+        g.eqTimer.IsRepeating(false);
+        g.eqTimer.Tick([](auto&&, auto&&) {
             try {
-                auto player = amp::Player::Current();
-                if (!player || g.customEq != which) return;  // changed while we were loading
-                std::vector<int32_t> bass, treble, vocal;
-                amp::EQPreset ours{nullptr};
-                int32_t cap = 0;
-                for (auto const& p : op.GetResults()) {
-                    std::vector<int32_t> lv;
-                    if (auto levels = p.Levels())
-                        for (int32_t x : levels) { lv.push_back(x); cap = (std::max)(cap, static_cast<int32_t>(std::abs(x))); }
-                    const std::wstring name = Lower(std::wstring(p.Name()));
-                    if (name == L"bass booster") bass = lv;
-                    else if (name == L"treble booster") treble = lv;
-                    else if (name == L"vocal booster") vocal = lv;
-                    if (_wcsicmp(p.Name().c_str(), L"Overtone EQ") == 0) ours = p;
-                }
-                if (bass.empty()) { Write(L"custom EQ: no built-in presets to build from"); return; }
-                if (cap <= 0) cap = 12;
-                auto target = CustomLevels(which, bass, treble, vocal, cap);
-                if (ours) {  // reuse our one preset: just change its levels
-                    ours.Levels(winrt::single_threaded_vector(std::move(target)));
-                    player.SetEQPresetValuesAsync(ours);
-                    g.customPreset = ours.PersistentID();
-                    player.SetCurrentEQPresetAsync(g.customPreset);
-                    player.SetCurrentEQPresetEnabledAsync(g.customPreset, true);
-                    Write(L"custom EQ: %s", which.c_str());
-                } else {  // first use: create it, then make it current
-                    amp::EQPreset preset(L"Overtone EQ");
-                    preset.Levels(winrt::single_threaded_vector(std::move(target)));
-                    player.CreateEQPresetAsync(preset).Completed([which](auto const& cop, wf::AsyncStatus st) {
-                        if (st != wf::AsyncStatus::Completed || !g.dispatcher) return;
-                        try {
-                            const uint64_t id = cop.GetResults();
-                            g.dispatcher.TryEnqueue([id, which] {
-                                try {
-                                    auto pl = amp::Player::Current();
-                                    if (!pl || g.customEq != which) return;
-                                    g.customPreset = id;
-                                    pl.SetCurrentEQPresetAsync(id);
-                                    pl.SetCurrentEQPresetEnabledAsync(id, true);
-                                    Write(L"custom EQ: %s (created the preset)", which.c_str());
-                                } catch (...) {
-                                }
-                            });
-                        } catch (...) {
-                        }
-                    });
-                }
+                PushEq();
             } catch (winrt::hresult_error const& e) {
-                Fail(L"custom EQ", e);
+                Fail(L"equalizer", e);
             } catch (...) {
             }
         });
-        } catch (...) {
-        }
+    }
+    if (!g.eqTimer.IsRunning()) g.eqTimer.Start();
+}
+
+// Looks up our preset, or creates it the first time and looks again, then sends the levels.
+void FindEqPreset(bool mayCreate = true) {
+    if (g.eqFinding) return;  // one at a time, or a quick second change would create a second preset
+    auto player = amp::Player::Current();
+    if (!player) return;
+    g.eqFinding = true;
+    player.GetEQPresetsAsync().Completed([mayCreate](auto const& op, wf::AsyncStatus status) {
+        OnUi([op, status, mayCreate] {
+            g.eqFinding = false;
+            auto player = amp::Player::Current();
+            if (status != wf::AsyncStatus::Completed || !player || g.customEq.empty()) return;
+            amp::EQPreset ours{nullptr};
+            for (auto const& preset : op.GetResults())
+                if (preset && preset.Name() == L"Overtone EQ") ours = preset;
+            g.eqEnabled = -1;
+            g.eqSent.fill(0);
+            if (ours) {
+                auto levels = ours.Levels();
+                if (!levels || levels.Size() != g.eqSent.size())  // another Apple Music version: do not guess
+                    return Write(L"equalizer: Apple's has %u levels, not 11; left alone", levels ? levels.Size() : 0);
+                for (uint32_t i = 0; i < levels.Size(); ++i) g.eqSent[i] = levels.GetAt(i);
+                g.eqPreset = ours;
+                g.customPreset = ours.PersistentID();
+                return PushEq();
+            }
+            if (!mayCreate) return;
+            amp::EQPreset preset(L"Overtone EQ");
+            preset.Levels(winrt::single_threaded_vector(std::vector<int32_t>(g.eqSent.size(), 0)));
+            g.eqFinding = true;
+            player.CreateEQPresetAsync(preset).Completed([](auto const& created, wf::AsyncStatus st) {
+                OnUi([created, st] {
+                    g.eqFinding = false;
+                    if (st != wf::AsyncStatus::Completed) return Write(L"equalizer: could not create the preset");
+                    FindEqPreset(false);
+                });
+            });
+        });
     });
+}
+
+// Sends the bands that changed, then makes our preset the current one.
+void PushEq() {
+    auto player = amp::Player::Current();
+    if (!player || g.customEq.empty()) return;
+    // Changing the equalizer while a song is starting makes Apple's player skip ahead (see TickGenre): wait it out.
+    auto state = player.PlayerState();
+    auto now = player.NowPlayingItem();
+    if (state && now && state.IsPlaying() && !now.IsRadioLiveStream() && now.CurrentPosition() < std::chrono::seconds(2))
+        return QueueEq();
+    if (!g.customPreset) return FindEqPreset();
+    if (const auto levels = AppleLevels(g.eq); levels != g.eqSent) {
+        // Apple keeps these apart: the first saves the preset, the second reaches the song that is playing
+        g.eqPreset.Levels(winrt::single_threaded_vector(std::vector<int32_t>(levels.begin(), levels.end())));
+        LogRefusal(player.SetEQPresetValuesAsync(g.eqPreset), L"saving the levels");
+        for (size_t i = 0; i < levels.size(); ++i)
+            if (levels[i] != g.eqSent[i])
+                LogRefusal(player.SetEQBandLevelAsync(g.customPreset, static_cast<int32_t>(i), levels[i]), L"setting a band");
+        g.eqSent = levels;
+    }
+    const int enabled = g.eqBypass ? 0 : 1;
+    if (g.eqEnabled == enabled) return;
+    if (g.eqEnabled < 0) LogRefusal(player.SetCurrentEQPresetAsync(g.customPreset), L"choosing the preset");
+    LogRefusal(player.SetCurrentEQPresetEnabledAsync(g.customPreset, enabled == 1), L"switching it on or off");
+    g.eqEnabled = enabled;
+    Write(L"equalizer: %s", enabled ? L"on" : L"bypassed");
+}
+
+void FlushEq() {
+    if (!g.eqDirty) return;
+    g.eqDirty = false;
+    ot::core::SetIniValue(L"eq-bands", FormatEq(g.eq));
+}
+
+void QueueEqSave() {  // once the sliders rest, not on every step of a drag
+    g.eqDirty = true;
+    if (!g.eqSaveTimer) {
+        if (!g.dispatcher) return;
+        g.eqSaveTimer = g.dispatcher.CreateTimer();
+        g.eqSaveTimer.Interval(std::chrono::milliseconds(700));
+        g.eqSaveTimer.IsRepeating(false);
+        g.eqSaveTimer.Tick([](auto&&, auto&&) {
+            try {
+                FlushEq();
+            } catch (...) {
+            }
+        });
+    }
+    g.eqSaveTimer.Start();  // restarts the wait
+}
+
+void TurnEqOn(const std::wstring& tag) {
+    if (g.customEq.empty()) {  // from off: look the preset up again, it may have been deleted meanwhile
+        g.customPreset = 0;
+        g.eqBypass = false;
+    }
+    if (g.genreEq) {  // exclusive with genre EQ: take over without putting the user's EQ back yet
+        g.genreEq = false;
+        ot::core::SetIniValue(L"genre-eq", L"0");
+        g.genre.clear();
+        g.preset.clear();
+        UpdateTimer();
+    }
+    if (g.customEq != tag) ot::core::SetIniValue(L"custom-eq", tag);
+    g.customEq = tag;
+    SaveUserEq();
+    QueueEq();
 }
 
 // ---------------------------------------------------------------- the shared timer
@@ -654,21 +848,24 @@ void TickDiscord() {
                       duration_cast<milliseconds>(now.Duration()).count());
 }
 
+void Tick() {
+    try {
+        if (g.lyrics) TickLyrics();
+        if (g.genreEq) TickGenre();  // one string compare: cheap at any tick rate
+        if (g.discord) TickDiscord();
+    } catch (winrt::hresult_error const& e) {
+        Fail(L"extras", e);
+    } catch (...) {
+    }
+}
+
 void UpdateTimer() {
     const bool want = g.lyrics || g.genreEq || g.discord;
     if (want && !g.timer && g.dispatcher) {
         g.timer = g.dispatcher.CreateTimer();
-        g.timer.Interval(std::chrono::milliseconds(250));  // quick (50 ms) only while lyrics are on screen: ShowWindow
-        g.timer.Tick([](auto&&, auto&&) {
-            try {
-                if (g.lyrics) TickLyrics();
-                if (g.genreEq) TickGenre();  // one string compare: cheap at any tick rate
-                if (g.discord) TickDiscord();
-            } catch (winrt::hresult_error const& e) {
-                Fail(L"extras", e);
-            } catch (...) {
-            }
-        });
+        // song.cpp calls SongChanged at once, so this is the safety net; lyrics set their own pace (ShowWindow)
+        g.timer.Interval(std::chrono::milliseconds(1000));
+        g.timer.Tick([](auto&&, auto&&) { Tick(); });
     }
     if (!g.timer) return;
     if (want) g.timer.Start();
@@ -678,6 +875,23 @@ void UpdateTimer() {
 }  // namespace
 
 namespace ot::extras {
+
+void SongChanged() {
+    if (g.lyrics || g.genreEq || g.discord) Tick();
+}
+
+std::wstring LyricsFile(const std::wstring& ttml, const std::wstring& title, const std::wstring& artist) {
+    std::wstring out;
+    for (auto const& line : ParseTtml(ttml)) {
+        wchar_t at[32];
+        swprintf_s(at, L"[%02lld:%02lld.%02lld]", line.start / 60000, line.start / 1000 % 60, line.start / 10 % 100);
+        out += at + line.text + L"\r\n";
+    }
+    if (out.empty()) return out;
+    if (!artist.empty()) out = L"[ar:" + artist + L"]\r\n" + out;
+    if (!title.empty()) out = L"[ti:" + title + L"]\r\n" + out;
+    return out;
+}
 
 std::wstring PresetForGenre(const std::wstring& genre) {
     const std::wstring s = Lower(genre);
@@ -698,6 +912,19 @@ std::wstring PresetForGenre(const std::wstring& genre) {
     return L"Flat";
 }
 
+bool EqSelfCheck() {
+    const EqLevels eq{-3, 12, -12, 0.5, 0, 0, 0, 0, 0, 0, 6};
+    EqLevels back{}, bad{};
+    if (!ParseEq(FormatEq(eq), back) || back != eq) return false;
+    if (ParseEq(L"", bad) || ParseEq(L"1,2,3", bad) || ParseEq(FormatEq(eq) + L",1", bad) || ParseEq(L"x,0,0,0,0,0,0,0,0,0,0", bad))
+        return false;
+    const auto apple = AppleLevels(eq);
+    if (apple[0] != -300 || apple[1] != 1200 || apple[3] != 50 || apple[10] != 600) return false;
+    const std::map<std::wstring, EqLevels> saved{{L"My mix", eq}, {L"Car", EqLevels{}}};
+    return ParseSaved(FormatSaved(saved)) == saved && ParseSaved(L"broken;|1;a|1,2").empty() &&
+           CleanEqName(L"  a|b;c\n ") == L"abc" && CleanEqName(L" ; ").empty();
+}
+
 bool SelfCheck() {
     const auto lines = ParseTtml(
         L"<tt><body><div><p begin=\"1.5\" end=\"0:03.25\"><span begin=\"1.5\">Rock &amp;</span> <span>roll</span></p>"
@@ -706,9 +933,28 @@ bool SelfCheck() {
         lines[1].start != 60000 || lines[1].end != 61000 || lines[1].text != L"one more" || lines[0].words.size() != 1 ||
         lines[0].words[0].start != 1500 || lines[0].words[0].text != L"Rock & " || !lines[1].words.empty())
         return false;
+    if (LyricsFile(L"<p begin=\"61.25\" end=\"62\">hi</p>", L"T", L"A") != L"[ti:T]\r\n[ar:A]\r\n[01:01.25]hi\r\n" || !LyricsFile(L"", L"T", L"A").empty())
+        return false;
     return PresetForGenre(L"Hip-Hop/Rap") == L"Hip-Hop" && PresetForGenre(L"R&B/Soul") == L"R&B" &&
            PresetForGenre(L"Alternative") == L"Rock" && PresetForGenre(L"K-Pop") == L"Pop" &&
-           PresetForGenre(L"Dance") == L"Dance" && PresetForGenre(L"Bossa Nova") == L"Flat";
+           PresetForGenre(L"Dance") == L"Dance" && PresetForGenre(L"Bossa Nova") == L"Flat" && EqSelfCheck();
+}
+
+void LogEq() {
+    auto player = amp::Player::Current();
+    if (!player) return;
+    player.GetEQPresetsAsync().Completed([](auto const& op, wf::AsyncStatus status) {
+        OnUi([op, status] {
+            if (status != wf::AsyncStatus::Completed) return;
+            for (auto const& preset : op.GetResults()) {
+                if (!preset || (preset.Name() != L"Rock" && preset.Name() != L"Overtone EQ")) continue;
+                std::wstring text;
+                if (auto levels = preset.Levels())
+                    for (int32_t v : levels) text += L" " + std::to_wstring(v);
+                Write(L"equalizer: Apple Music has '%s' (id %llu) at%s", preset.Name().c_str(), preset.PersistentID(), text.c_str());
+            }
+        });
+    });
 }
 
 void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
@@ -718,6 +964,7 @@ void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
         if (!watching) {
             if (auto app = mainWindow.Value ? muw::AppWindow::GetFromWindowId(mainWindow) : nullptr) {
                 app.Destroying([](auto&&, auto&&) {
+                    ot::vizview::MainWindowClosing();
                     try {
                         CloseWindow();
                     } catch (...) {
@@ -728,6 +975,8 @@ void Attach(winrt::Microsoft::UI::WindowId mainWindow) {
         }
         if (ot::core::IniValue(L"floating-lyrics", L"0") == L"1") SetFloatingLyrics(true);
         if (ot::core::IniValue(L"genre-eq", L"0") == L"1") SetGenreEq(true);
+        g.eqSaved = ParseSaved(ot::core::IniValue(L"eq-saved", L""));
+        ParseEq(ot::core::IniValue(L"eq-bands", L""), g.eq);
         if (const std::wstring eq = ot::core::IniValue(L"custom-eq", L""); !eq.empty()) SetCustomEq(eq);
         if (ot::core::IniValue(L"discord-status", L"0") == L"1") SetDiscord(true);
     } catch (...) {
@@ -739,6 +988,8 @@ void Detach() {
         if (g.timer) g.timer.Stop();
         CloseWindow();
         g.lyrics = false;
+        FlushEq();
+        if (g.eqTimer) g.eqTimer.Stop();
         if (g.genreEq || !g.customEq.empty()) RestoreUserEq();  // put the user's own EQ back, custom or genre
         if (g.discord) ot::discord::Clear();
         g.discord = false;
@@ -821,24 +1072,73 @@ void SetCustomEq(const std::wstring& which) {
     try {
         if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
         if (which == g.customEq) return;
-        g.customEq = which;
-        ot::core::SetIniValue(L"custom-eq", which);
-        if (!which.empty()) {
-            if (g.genreEq) {  // exclusive with genre EQ: take over without putting the user's EQ back yet
-                g.genreEq = false;
-                ot::core::SetIniValue(L"genre-eq", L"0");
-                g.genre.clear();
-                g.preset.clear();
-                UpdateTimer();
-            }
-            SaveUserEq();
-            ApplyCustom(which);
-        } else if (!g.genreEq) {
-            RestoreUserEq();
+        FlushEq();
+        if (which.empty()) {
+            g.customEq.clear();
+            ot::core::SetIniValue(L"custom-eq", L"");
+            if (!g.genreEq) RestoreUserEq();
+        } else if (EqLevelsFor(which, g.eq)) {
+            TurnEqOn(which);
+        } else {
+            return Write(L"custom EQ: no preset '%s'", which.c_str());
         }
         Write(L"custom EQ %s", which.empty() ? L"off" : which.c_str());
     } catch (winrt::hresult_error const& e) {
         Fail(L"custom EQ", e);
+    } catch (...) {
+    }
+}
+
+EqLevels Eq() { return g.eq; }
+
+void SetEq(const EqLevels& levels) {
+    try {
+        if (!g.dispatcher) g.dispatcher = mud::DispatcherQueue::GetForCurrentThread();
+        for (size_t i = 0; i < levels.size(); ++i) g.eq[i] = std::clamp(levels[i], -kEqMax, kEqMax);
+        TurnEqOn(L"custom");
+        QueueEqSave();
+    } catch (winrt::hresult_error const& e) {
+        Fail(L"equalizer", e);
+    } catch (...) {
+    }
+}
+
+bool EqBypass() { return g.eqBypass; }
+
+void SetEqBypass(bool on) {
+    try {
+        g.eqBypass = on;
+        if (!g.customEq.empty()) QueueEq();
+    } catch (...) {
+    }
+}
+
+std::vector<std::wstring> SavedEqs() {
+    std::vector<std::wstring> names;
+    for (auto const& entry : g.eqSaved) names.push_back(entry.first);
+    return names;
+}
+
+bool SaveEq(const std::wstring& name) {
+    try {
+        const std::wstring clean = CleanEqName(name);
+        if (clean.empty()) return false;
+        FlushEq();
+        g.eqSaved[clean] = g.eq;
+        ot::core::SetIniValue(L"eq-saved", FormatSaved(g.eqSaved));
+        TurnEqOn(L"user:" + clean);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+void DeleteEq() {
+    try {
+        if (g.customEq.rfind(L"user:", 0) != 0) return;
+        g.eqSaved.erase(g.customEq.substr(5));
+        ot::core::SetIniValue(L"eq-saved", FormatSaved(g.eqSaved));
+        SetEq(g.eq);  // the sound stays as it is, now as "Custom"
     } catch (...) {
     }
 }

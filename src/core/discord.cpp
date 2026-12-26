@@ -158,7 +158,7 @@ std::string Cover(const std::wstring& title, const std::wstring& artist, const s
 std::string ActivityJson(const Wanted& w) {
     std::string activity = "null";
     if (!w.title.empty()) {
-        activity = "{\"type\":2,\"details\":" + ot::discord::Json(Field(w.title));
+        activity = "{\"type\":2,\"status_display_type\":2,\"details\":" + ot::discord::Json(Field(w.title));  // 2: the short status reads "Listening to <song>", not the app's name
         if (!w.artist.empty()) activity += ",\"state\":" + ot::discord::Json(Field(L"by " + w.artist));  // the line under the song
         activity += ",\"timestamps\":{\"start\":" + std::to_string(w.start);
         if (w.end > w.start) activity += ",\"end\":" + std::to_string(w.end);

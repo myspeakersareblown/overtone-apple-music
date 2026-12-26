@@ -8,8 +8,10 @@
 #include "extras.h"
 #include "log.h"
 #include "player.h"
-
-
+#include "song.h"
+#include "viz.h"
+#include "vizlook.h"
+#include "vizview.h"
 
 namespace amp = winrt::AMP::Services;
 namespace ampm = winrt::AMP::Services::CommonModels;
@@ -249,8 +251,11 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
         g.every = std::clamp(_wtoi(ot::core::IniValue(L"smart-shuffle-every", L"3").c_str()), 2, 5);
         UpdateButton(0);
         Write(L"Smart Shuffle button added next to shuffle");
+        ot::vizview::Attach(shuffle);
         auto environment = xamlRoot.ContentIslandEnvironment();  // null objects crash, they don't throw
-        ot::extras::Attach(environment ? environment.AppWindowId() : winrt::Microsoft::UI::WindowId{});
+        const auto window = environment ? environment.AppWindowId() : winrt::Microsoft::UI::WindowId{};
+        ot::extras::Attach(window);
+        ot::song::Attach(shuffle, window);
     } catch (winrt::hresult_error const& e) {
         Fail(L"adding the Smart Shuffle button", e);
     } catch (...) {
@@ -260,6 +265,8 @@ void Attach(const mux::FrameworkElement& anyElementInWindow, const std::wstring&
 void Detach() {
     if (WrongThread()) return;
     SetSmartShuffle(false);
+    ot::vizview::Detach();
+    ot::song::Detach();
     ot::extras::Detach();
     SetSleepTimer(0);
     try {
@@ -491,9 +498,12 @@ muxm::ImageSource LargeArtwork(double size) {
 // Declared in core.h (plain C++) for the engine.
 void LogState() {
     Write(L"smart shuffle placement self-check: %s", NextSlotSelfCheck() ? L"ok" : L"FAILED");
+    Write(L"visualizer self-check: %s", ot::viz::SelfCheck() && ot::vizlook::SelfCheck() ? L"ok" : L"FAILED");
+    Write(L"song self-check: %s", ot::song::SelfCheck() ? L"ok" : L"FAILED");
     Write(L"extras self-check: %s", ot::extras::SelfCheck() ? L"ok" : L"FAILED");
     Write(L"discord self-check: %s", ot::discord::SelfCheck() ? L"ok" : L"FAILED");
     try {
+        ot::extras::LogEq();
         auto player = amp::Player::Current();
         auto pq = amp::PlayQueue::Current();
         Write(L"player: Player %s, PlayQueue %s", player ? L"ok" : L"null", pq ? L"ok" : L"null");

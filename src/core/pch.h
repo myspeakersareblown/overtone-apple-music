@@ -24,6 +24,7 @@
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Windowing.h>
 #include <winrt/Microsoft.UI.Xaml.h>
+#include <winrt/Microsoft.UI.Xaml.Automation.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
@@ -37,13 +38,19 @@
 #include <winrt/AMP.Core.h>
 #include <winrt/AMP.Services.h>
 #include <winrt/AMP.Services.CommonModels.h>
+#include <winrt/AMP.UI.Controls.h>
 #include <winrt/AMP.UI.Views.h>
+#include <winrt/Microsoft.UI.Xaml.Data.h>
+#include <winrt/Microsoft.Windows.Storage.Pickers.h>
+#include <winrt/Windows.Networking.Connectivity.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cwctype>
 #include <sstream>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>

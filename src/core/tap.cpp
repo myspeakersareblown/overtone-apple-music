@@ -222,6 +222,9 @@ PropInfo LookupProp(InstanceHandle h, const std::wstring& elemType, const std::w
         info.index = idx;
     }
 
+    // Colours that are not brushes (KaraokeLyricsLine.SungColor): don't let ConcreteType guess a brush
+    if (info.ok && info.type.empty() && prop.size() > 5 && _wcsicmp(prop.c_str() + prop.size() - 5, L"Color") == 0) info.type = L"Windows.UI.Color";
+
     if (info.ok) Write(L"property %s.%s -> index %u, type '%s'", elemType.c_str(), prop.c_str(), info.index, info.type.c_str());
     else Write(L"property %s.%s not found", elemType.c_str(), prop.c_str());
 

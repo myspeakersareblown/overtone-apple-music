@@ -9,10 +9,15 @@
 #include "extras.h"
 #include "log.h"
 #include "player.h"
+#include "song.h"
+#include "vizlook.h"
+#include "vizview.h"
 
+namespace amp = winrt::AMP::Services;
 namespace wf = winrt::Windows::Foundation;
 namespace mux = winrt::Microsoft::UI::Xaml;
 namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
+namespace muxcp = winrt::Microsoft::UI::Xaml::Controls::Primitives;
 namespace muxm = winrt::Microsoft::UI::Xaml::Media;
 namespace muxs = winrt::Microsoft::UI::Xaml::Shapes;
 namespace fs = std::filesystem;
@@ -485,10 +490,10 @@ muxm::SystemBackdrop MakeGlass(const std::wstring& spec) {
 }
 
 // The floating lyrics window (extras.cpp), told apart by its window title.
-bool IsLyricsWindow(HWND window) {
+bool IsOwnWindow(HWND window) {
     wchar_t title[32] = L"";
     GetWindowTextW(window, title, 32);
-    return wcscmp(title, L"Overtone lyrics") == 0;
+    return wcscmp(title, L"Overtone lyrics") == 0 || wcscmp(title, L"Overtone visualizer") == 0;
 }
 
 void ApplyBackdrop(UiState& s, const std::wstring& want) {
@@ -499,7 +504,7 @@ void ApplyBackdrop(UiState& s, const std::wstring& want) {
     for (auto& x : s.sources) {
         try {
             if (x.applied == want) continue;
-            if (IsLyricsWindow(x.window)) continue;  // Overtone's own floating lyrics window keeps its own backdrop
+            if (IsOwnWindow(x.window)) continue;  // Overtone's own floating windows keep their own backdrop
             if (!x.saved) {
                 x.original = x.src.SystemBackdrop();
                 x.saved = true;
@@ -533,6 +538,190 @@ void RestoreLocal(mux::DependencyObject const& o, mux::DependencyProperty const&
 
 void HidePage(UiState& s);
 
+// The Equalizer tab: a mixing-desk panel, one fader for the preamp and one per band, with the curve behind them.
+constexpr double kEqHeight = 220, kEqKnob = 14;  // the faders' height and their knob's
+constexpr uint32_t kEqFixedItems = 7;            // the ComboBoxItems below; the user's own presets follow them
+
+double EqY(double db) {  // where a level sits: the middle of a knob at that level
+    return kEqKnob / 2 + (ot::extras::kEqMax - db) / (2 * ot::extras::kEqMax) * (kEqHeight - kEqKnob);
+}
+
+std::wstring EqXaml() {
+    static const wchar_t* const kBands[] = {L"Preamp", L"32", L"64", L"125", L"250", L"500", L"1K", L"2K", L"4K", L"8K", L"16K"};
+    std::wstring x =
+        L"<Grid x:Name=\"OvertoneEqTab\" Visibility=\"Collapsed\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MaxWidth=\"760\"/></Grid.ColumnDefinitions>"
+        L"<StackPanel Spacing=\"14\">"
+        L"<TextBlock FontSize=\"14\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Text=\"Drag a band to shape the sound, or use the arrow keys. "
+        L"Double-click a band to set it back to 0.\"/>"
+        L"<Grid ColumnSpacing=\"10\"><Grid.ColumnDefinitions><ColumnDefinition Width=\"*\" MaxWidth=\"260\"/><ColumnDefinition Width=\"Auto\"/>"
+        L"<ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/></Grid.ColumnDefinitions>"
+        L"<ComboBox x:Name=\"OvertoneEq\" AutomationProperties.Name=\"Equalizer preset\" HorizontalAlignment=\"Stretch\">"
+        L"<ComboBoxItem Content=\"Off\" Tag=\"off\"/>"
+        L"<ComboBoxItem Content=\"Match the song's genre\" Tag=\"genre\"/>"
+        L"<ComboBoxItem Content=\"Custom\" Tag=\"custom\"/>"
+        L"<ComboBoxItem Content=\"Super Bass\" Tag=\"superbass\"/>"
+        L"<ComboBoxItem Content=\"V-Shape\" Tag=\"vshape\"/>"
+        L"<ComboBoxItem Content=\"Warm\" Tag=\"warm\"/>"
+        L"<ComboBoxItem Content=\"Vocal Boost\" Tag=\"vocal\"/></ComboBox>"
+        L"<ToggleButton x:Name=\"OvertoneEqBypass\" Grid.Column=\"1\" Content=\"Bypass\" CornerRadius=\"8\" "
+        L"ToolTipService.ToolTip=\"Hear the song without the equalizer, to compare\"/>"
+        L"<Button x:Name=\"OvertoneEqAuto\" Grid.Column=\"2\" Content=\"Auto preamp\" CornerRadius=\"8\" "
+        L"ToolTipService.ToolTip=\"Lower the preamp just enough that boosted bands can't distort\"/>"
+        L"<Button x:Name=\"OvertoneEqReset\" Grid.Column=\"3\" Content=\"Reset\" CornerRadius=\"8\" ToolTipService.ToolTip=\"Every band back to 0\"/></Grid>"
+        L"<Border CornerRadius=\"12\" Padding=\"14,16\" BorderThickness=\"1\" BorderBrush=\"#1FFFFFFF\" Background=\"#0AFFFFFF\">"
+        L"<Grid x:Name=\"OvertoneEqPanel\"><Grid.Resources><Style x:Key=\"Fader\" TargetType=\"Slider\">"
+        L"<Setter Property=\"Minimum\" Value=\"-12\"/><Setter Property=\"Maximum\" Value=\"12\"/><Setter Property=\"StepFrequency\" Value=\"0.5\"/>"
+        L"<Setter Property=\"SmallChange\" Value=\"0.5\"/><Setter Property=\"LargeChange\" Value=\"3\"/><Setter Property=\"Orientation\" Value=\"Vertical\"/>"
+        L"<Setter Property=\"IsThumbToolTipEnabled\" Value=\"False\"/><Setter Property=\"UseSystemFocusVisuals\" Value=\"True\"/>"
+        L"<Setter Property=\"HorizontalAlignment\" Value=\"Stretch\"/><Setter Property=\"VerticalAlignment\" Value=\"Stretch\"/>"
+        L"<Setter Property=\"Template\"><Setter.Value><ControlTemplate TargetType=\"Slider\">"  // Apple's own slider look never reaches these
+        L"<Grid x:Name=\"VerticalTemplate\" Background=\"Transparent\"><Grid.RowDefinitions><RowDefinition Height=\"*\"/><RowDefinition Height=\"Auto\"/>"
+        L"<RowDefinition Height=\"Auto\"/></Grid.RowDefinitions>"
+        L"<Rectangle x:Name=\"VerticalTrackRect\" Grid.RowSpan=\"3\" Width=\"3\" RadiusX=\"1.5\" RadiusY=\"1.5\" Fill=\"#30808080\"/>"
+        L"<Rectangle x:Name=\"VerticalDecreaseRect\" Grid.Row=\"2\" Width=\"3\" Fill=\"Transparent\"/>"
+        L"<Thumb x:Name=\"VerticalThumb\" Grid.Row=\"1\" Width=\"30\" Height=\"" + std::to_wstring(int(kEqKnob)) + L"\" "
+        L"AutomationProperties.AccessibilityView=\"Raw\"><Thumb.Template><ControlTemplate TargetType=\"Thumb\">"
+        L"<Border CornerRadius=\"4\" Background=\"{ThemeResource AccentFillColorDefaultBrush}\"><Border Height=\"2\" Margin=\"7,0\" CornerRadius=\"1\" "
+        L"VerticalAlignment=\"Center\" Background=\"{ThemeResource TextOnAccentFillColorPrimaryBrush}\"/></Border>"
+        L"</ControlTemplate></Thumb.Template></Thumb></Grid></ControlTemplate></Setter.Value></Setter></Style></Grid.Resources>"
+        L"<Grid.RowDefinitions><RowDefinition Height=\"24\"/><RowDefinition Height=\"" + std::to_wstring(int(kEqHeight)) + L"\"/><RowDefinition Height=\"26\"/></Grid.RowDefinitions>"
+        L"<Grid.ColumnDefinitions><ColumnDefinition Width=\"34\"/><ColumnDefinition Width=\"1.3*\"/><ColumnDefinition Width=\"17\"/>";
+    for (int i = 0; i < 10; ++i) x += L"<ColumnDefinition/>";
+    x += L"</Grid.ColumnDefinitions>";
+    for (int db : {12, 6, 0, -6, -12}) {
+        const std::wstring y = std::to_wstring(int(EqY(db)));
+        x += L"<Border Grid.Row=\"1\" Grid.Column=\"1\" Grid.ColumnSpan=\"12\" Height=\"1\" VerticalAlignment=\"Top\" Margin=\"0," + y +
+             L",0,0\" Background=\"" + (db ? L"#18808080" : L"#50808080") + L"\"/>"
+             L"<TextBlock Grid.Row=\"1\" FontSize=\"11\" Opacity=\"0.55\" VerticalAlignment=\"Top\" Margin=\"0," + std::to_wstring(int(EqY(db)) - 8) +
+             L",0,-20\" Text=\"" + (db > 0 ? L"+" : L"") + std::to_wstring(db) + L"\"/>";
+    }
+    x += L"<Border Grid.Row=\"0\" Grid.RowSpan=\"3\" Grid.Column=\"2\" Width=\"1\" Background=\"#30808080\"/>"
+         L"<Grid x:Name=\"OvertoneEqGraph\" Grid.Row=\"1\" Grid.Column=\"3\" Grid.ColumnSpan=\"10\" IsHitTestVisible=\"False\">"
+         L"<Path x:Name=\"OvertoneEqFill\" Fill=\"{ThemeResource AccentFillColorDefaultBrush}\" Opacity=\"0.16\"/>"
+         L"<Path x:Name=\"OvertoneEqLine\" Stroke=\"{ThemeResource AccentFillColorDefaultBrush}\" StrokeThickness=\"2\" Opacity=\"0.8\"/></Grid>";
+    for (int i = 0; i <= 10; ++i) {
+        const std::wstring n = std::to_wstring(i), cell = L"Grid.Column=\"" + std::to_wstring(i ? i + 2 : 1) + L"\" ";
+        x += L"<TextBlock x:Name=\"OvertoneEqValue" + n + L"\" " + cell + L"FontSize=\"12\" HorizontalAlignment=\"Center\"/>"
+             L"<Slider x:Name=\"OvertoneEqBand" + n + L"\" Grid.Row=\"1\" " + cell + L"Tag=\"" + n + L"\" Style=\"{StaticResource Fader}\" "
+             L"AutomationProperties.Name=\"" + kBands[i] + (i ? L" hertz" : L"") + L"\"/>"
+             L"<TextBlock Grid.Row=\"2\" " + cell + L"FontSize=\"12\" Opacity=\"0.65\" HorizontalAlignment=\"Center\" VerticalAlignment=\"Bottom\" Text=\"" + kBands[i] + L"\"/>";
+    }
+    return x + L"</Grid></Border>"
+        L"<TextBlock x:Name=\"OvertoneEqPeak\" FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\"/>"
+        L"<StackPanel Orientation=\"Horizontal\" Spacing=\"10\"><TextBox x:Name=\"OvertoneEqName\" Width=\"220\" MaxLength=\"40\" PlaceholderText=\"Name this preset\" "
+        L"AutomationProperties.Name=\"Preset name\"/>"
+        L"<Button x:Name=\"OvertoneEqSave\" Content=\"Save preset\" CornerRadius=\"8\"/>"
+        L"<Button x:Name=\"OvertoneEqDelete\" Content=\"Delete preset\" CornerRadius=\"8\" IsEnabled=\"False\"/></StackPanel>"
+        L"</StackPanel></Grid>";
+}
+
+// Apple Music's own switches, some of them hidden away in its settings or menus.
+struct QuickToggle {
+    const wchar_t *name, *label;
+    bool (*get)(const amp::IAppSettings&);
+    void (*set)(const amp::IAppSettings&, bool);
+};
+// A null group is an access violation, not an exception: Need turns it into one.
+template <typename T>
+T Need(T group) {
+    if (!group) throw winrt::hresult_error(E_POINTER);
+    return group;
+}
+#define OT_QUICK(group, property)                                      \
+    [](const amp::IAppSettings& a) { return Need(a.group()).property(); }, \
+        [](const amp::IAppSettings& a, bool on) { Need(a.group()).property(on); }
+const QuickToggle kQuick[] = {
+    {L"OvertoneQuickCrossfade", L"Crossfade between songs", OT_QUICK(PlaybackSettings, CrossfadeSongs)},
+    {L"OvertoneQuickSoundCheck", L"Sound Check: play every song at the same volume", OT_QUICK(PlaybackSettings, SoundCheck)},
+    {L"OvertoneQuickEnhancer", L"Sound Enhancer", OT_QUICK(PlaybackSettings, SoundEnhancer)},
+    {L"OvertoneQuickHistory", L"Listening history: off keeps what you play out of your recommendations", OT_QUICK(PlaybackSettings, ListeningHistory)},
+    {L"OvertoneQuickNotify", L"Notification when the song changes", OT_QUICK(PlaybackSettings, SongChangeNotification)},
+    {L"OvertoneQuickTranslation", L"Lyric translations", OT_QUICK(GeneralSettings, ShowLyricsTranslation)},
+    {L"OvertoneQuickPronunciation", L"Lyric pronunciation", OT_QUICK(GeneralSettings, ShowLyricsPronunciation)},
+    {L"OvertoneQuickArt", L"Animated artwork", OT_QUICK(GeneralSettings, AnimatedArt)},
+    {L"OvertoneQuickMini", L"Keep the MiniPlayer on top", OT_QUICK(GeneralSettings, KeepMiniplayerOnTop)},
+};
+#undef OT_QUICK
+
+// Apple's own sliders and lists, with the ranges its settings page uses.
+struct AppleSlider {
+    const wchar_t* name;
+    int low, high;
+    int (*get)(const amp::IPlaybackSettings&);
+    void (*set)(const amp::IPlaybackSettings&, int);
+};
+const AppleSlider kSliders[] = {
+    {L"OvertoneCrossfadeLength", 1, 12, [](const amp::IPlaybackSettings& p) { return int(p.CrossfadeValue()); },
+     [](const amp::IPlaybackSettings& p, int v) { p.CrossfadeValue(v); }},
+    {L"OvertoneEnhancerLevel", 0, 255, [](const amp::IPlaybackSettings& p) { return int(p.SoundEnhancerValue()); },
+     [](const amp::IPlaybackSettings& p, int v) { p.SoundEnhancerValue(v); }},
+};
+struct AppleChoice {
+    const wchar_t* name;
+    int (*get)(const amp::IPlaybackSettings&);
+    void (*set)(const amp::IPlaybackSettings&, int);
+};
+const AppleChoice kChoices[] = {
+    // lossless qualities count only while Apple's separate Lossless switch is on
+    {L"OvertoneQuality", [](const amp::IPlaybackSettings& p) { return p.LosslessAudio() ? int(p.StreamingAudioQuality()) : 1; },
+     [](const amp::IPlaybackSettings& p, int v) {
+         if (v > 1) p.LosslessAudio(true);
+         p.StreamingAudioQuality(amp::PSAudioQuality(v));
+     }},
+    {L"OvertoneAtmos", [](const amp::IPlaybackSettings& p) { return int(p.DolbyAtmosSetting()); },
+     [](const amp::IPlaybackSettings& p, int v) { p.DolbyAtmosSetting(amp::PSDolbyAtmosSetting(v)); }},
+};
+
+amp::IAppSettings AppleSettings() {
+    auto provider = winrt::AMP::UI::Views::UIBroker::ServiceProvider();
+    return provider ? provider.AppSettings() : nullptr;
+}
+
+// One of kQuick, or all of them that are not in the Sound section.
+std::wstring QuickXaml(std::wstring_view only = {}) {
+    std::wstring x;
+    for (auto const& q : kQuick) {
+        const std::wstring_view name = q.name;
+        const bool sound = name == L"OvertoneQuickCrossfade" || name == L"OvertoneQuickSoundCheck" || name == L"OvertoneQuickEnhancer";
+        if (only.empty() ? !sound : name == only)
+            x += std::wstring(L"<ToggleSwitch x:Name=\"") + q.name + L"\" Header=\"" + q.label + L"\"/>";
+    }
+    return x;
+}
+
+std::wstring VisualizerXaml() {
+    auto items = [](auto const& list) {
+        std::wstring x;
+        for (auto const& item : list) x += std::wstring(L"<ComboBoxItem Content=\"") + item.label + L"\" Tag=\"" + item.tag + L"\"/>";
+        return x;
+    };
+    return L"<TextBlock Text=\"Visualizer\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
+           L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\">"
+           L"<ComboBox x:Name=\"OvertoneVizStyle\" Header=\"Style\" MinWidth=\"210\">" + items(ot::vizlook::kStyles) +
+           L"</ComboBox><ComboBox x:Name=\"OvertoneVizColors\" Header=\"Colors\" MinWidth=\"190\">" + items(ot::vizlook::kColors) +
+           L"</ComboBox></StackPanel>"
+           L"<ToggleSwitch x:Name=\"OvertoneVizWindow\" Header=\"Floating visualizer: its own window that stays on top. Drag it anywhere, or resize it by its edges\" Margin=\"0,8,0,0\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneVisualizer\" Header=\"In the player bar, behind the buttons (Circle shows as Mirror there)\"/>";
+}
+
+std::wstring SoundXaml() {
+    return L"<TextBlock Text=\"Sound\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
+           L"<StackPanel Orientation=\"Horizontal\" Spacing=\"32\">"
+           L"<ComboBox x:Name=\"OvertoneQuality\" Header=\"Streaming quality\" MinWidth=\"230\">"
+           L"<ComboBoxItem Content=\"High quality (AAC 256 kbps)\" Tag=\"1\"/><ComboBoxItem Content=\"Lossless (up to 48 kHz)\" Tag=\"2\"/>"
+           L"<ComboBoxItem Content=\"Hi-Res Lossless (up to 192 kHz)\" Tag=\"3\"/></ComboBox>"
+           L"<ComboBox x:Name=\"OvertoneAtmos\" Header=\"Dolby Atmos\" MinWidth=\"150\">"
+           L"<ComboBoxItem Content=\"Automatic\" Tag=\"1\"/><ComboBoxItem Content=\"Always on\" Tag=\"2\"/>"
+           L"<ComboBoxItem Content=\"Off\" Tag=\"3\"/></ComboBox></StackPanel>" +
+           QuickXaml(L"OvertoneQuickCrossfade") +
+           L"<Slider x:Name=\"OvertoneCrossfadeLength\" Header=\"Crossfade length, 1 to 12 seconds\" Minimum=\"1\" Maximum=\"12\" "
+           L"StepFrequency=\"1\" Width=\"300\" HorizontalAlignment=\"Left\"/>" +
+           QuickXaml(L"OvertoneQuickEnhancer") +
+           L"<Slider x:Name=\"OvertoneEnhancerLevel\" Header=\"Sound Enhancer strength, low to high\" Minimum=\"0\" Maximum=\"255\" "
+           L"StepFrequency=\"5\" IsThumbToolTipEnabled=\"False\" Width=\"300\" HorizontalAlignment=\"Left\"/>" +
+           QuickXaml(L"OvertoneQuickSoundCheck");
+}
+
 std::wstring PageXaml() {
     return std::wstring(L"<Grid " OT_XMLNS L"x:Name=\"OvertonePage\" Background=\"Transparent\" Visibility=\"Collapsed\">"
            L"<ScrollViewer x:Name=\"OvertonePageScroll\" HorizontalScrollMode=\"Disabled\" VerticalScrollBarVisibility=\"Auto\">"
@@ -542,6 +731,8 @@ std::wstring PageXaml() {
            // own labels: the built-in one picks up Apple's icon font
            L"<SelectorBarItem x:Name=\"OvertoneTabThemes\" IsSelected=\"True\"><SelectorBarItem.Child>"
            L"<TextBlock Text=\"Themes\" FontFamily=\"Segoe UI Variable Text\" FontSize=\"14\" Margin=\"12,6\"/></SelectorBarItem.Child></SelectorBarItem>"
+           L"<SelectorBarItem x:Name=\"OvertoneTabEq\"><SelectorBarItem.Child>"
+           L"<TextBlock Text=\"Equalizer\" FontFamily=\"Segoe UI Variable Text\" FontSize=\"14\" Margin=\"12,6\"/></SelectorBarItem.Child></SelectorBarItem>"
            L"<SelectorBarItem x:Name=\"OvertoneTabSettings\"><SelectorBarItem.Child>"
            L"<TextBlock Text=\"Settings\" FontFamily=\"Segoe UI Variable Text\" FontSize=\"14\" Margin=\"12,6\"/></SelectorBarItem.Child></SelectorBarItem></SelectorBar>"
            // ---- Themes tab
@@ -557,6 +748,7 @@ std::wstring PageXaml() {
            L"Text=\"Themes are .css files in Overtone's themes folder. Copy one, change the colors, save, and it updates live.\"/>"
            L"<Button x:Name=\"OvertoneFolder\" Content=\"Open themes folder\" CornerRadius=\"8\" Padding=\"14,7\"/>"
            L"</StackPanel>"
+           + EqXaml() +
            // ---- Settings tab
            L"<StackPanel x:Name=\"OvertoneSettingsTab\" Visibility=\"Collapsed\" Spacing=\"6\" MaxWidth=\"720\" HorizontalAlignment=\"Left\">"
            L"<TextBlock Text=\"Smart Shuffle\" FontSize=\"20\" FontWeight=\"SemiBold\"/>"
@@ -581,15 +773,14 @@ std::wstring PageXaml() {
            L"</StackPanel>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" Margin=\"0,6,0,0\" Text=\"The sleep timer fades the music out over its last 30 seconds.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
-           L"<ComboBox x:Name=\"OvertoneEq\" Header=\"Equalizer\" MinWidth=\"260\" Margin=\"0,12,0,0\">"
-           L"<ComboBoxItem Content=\"Off\" Tag=\"off\"/>"
-           L"<ComboBoxItem Content=\"Match the song's genre\" Tag=\"genre\"/>"
-           L"<ComboBoxItem Content=\"Super Bass\" Tag=\"superbass\"/>"
-           L"<ComboBoxItem Content=\"V-Shape\" Tag=\"vshape\"/>"
-           L"<ComboBoxItem Content=\"Warm\" Tag=\"warm\"/>"
-           L"<ComboBoxItem Content=\"Vocal Boost\" Tag=\"vocal\"/></ComboBox>"
+           L"<ToggleSwitch x:Name=\"OvertoneArt\" Header=\"Animated artwork: the album cover moving behind the lyrics and Playing Next\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneDiscord\" Header=\"Discord status: show the song you're playing in Discord\"/>"
            L"<ToggleSwitch x:Name=\"OvertonePreview\" Header=\"Preview mode: hide your account and fake the playlist names, for screenshots\"/>"
+           + VisualizerXaml() + SoundXaml() +
+           L"<TextBlock Text=\"Quick toggles\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,0\"/>"
+           L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,8\" Text=\"Apple Music's own settings, in one place. "
+           L"They stay as you set them when Overtone is off.\"/>"
+           + QuickXaml() +
            L"<TextBlock Text=\"Overtone\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,6\"/>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" TextWrapping=\"Wrap\" Margin=\"0,0,0,10\" Text=\"Turning Overtone off puts "
            L"Apple Music back exactly as it was, until you run overtone.exe again.\"/>"
@@ -802,16 +993,241 @@ void FillCards(UiState& s) {
     SetCardActive(s.originalCard, muxm::SolidColorBrush(Color{255, 0, 0x91, 0xFF}), active == L"none");
 }
 
-// Shows one tab of the page (0 = Themes, 1 = Settings).
-void ShowTab(UiState& s, int tab) {
+// Shows one tab of the page, by the name of its SelectorBarItem.
+void ShowTab(UiState& s, std::wstring_view tab) {
+    static const struct { const wchar_t *tab, *body, *title; } kTabs[] = {
+        {L"OvertoneTabThemes", L"OvertoneThemesTab", L"Themes"},
+        {L"OvertoneTabEq", L"OvertoneEqTab", L"Equalizer"},
+        {L"OvertoneTabSettings", L"OvertoneSettingsTab", L"Settings"},
+    };
     if (!s.page) return;
-    auto themes = Named<mux::FrameworkElement>(s.page, L"OvertoneThemesTab");
-    auto settings = Named<mux::FrameworkElement>(s.page, L"OvertoneSettingsTab");
-    if (!themes || !settings) return;
-    themes.Visibility(tab == 0 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-    settings.Visibility(tab == 1 ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-    if (auto title = Named<muxc::TextBlock>(s.page, L"OvertonePageTitle")) title.Text(tab == 0 ? L"Themes" : L"Settings");
-    AnimateIn(tab == 0 ? themes : settings);
+    for (auto const& t : kTabs) {
+        auto body = Named<mux::FrameworkElement>(s.page, t.body);
+        if (!body) continue;
+        body.Visibility(tab == t.tab ? mux::Visibility::Visible : mux::Visibility::Collapsed);
+        if (tab != t.tab) continue;
+        if (auto title = Named<muxc::TextBlock>(s.page, L"OvertonePageTitle")) title.Text(t.title);
+        AnimateIn(body);
+    }
+}
+
+// The line through the knobs, or (closed) the area between it and 0 dB.
+muxm::PathGeometry EqCurve(const ot::extras::EqLevels& eq, double width, bool closed) {
+    auto point = [&](size_t band) { return wf::Point{float((band + 0.5) * width / 10), float(EqY(eq[band + 1]))}; };
+    auto lineTo = [](wf::Point p) { muxm::LineSegment l; l.Point(p); return l; };
+    const float zero = float(EqY(0));
+    muxm::PathFigure figure;
+    figure.IsClosed(closed);
+    figure.StartPoint(closed ? wf::Point{point(0).X, zero} : point(0));
+    if (closed) figure.Segments().Append(lineTo(point(0)));
+    for (size_t i = 1; i < 10; ++i) {  // level at every knob, so it never swings past one
+        const auto from = point(i - 1), to = point(i);
+        const float middle = (from.X + to.X) / 2;
+        muxm::BezierSegment b;
+        b.Point1({middle, from.Y});
+        b.Point2({middle, to.Y});
+        b.Point3(to);
+        figure.Segments().Append(b);
+    }
+    if (closed) figure.Segments().Append(lineTo({point(9).X, zero}));
+    muxm::PathGeometry geometry;
+    geometry.Figures().Append(figure);
+    return geometry;
+}
+
+void DrawEqCurve(UiState& s) {
+    if (!s.page) return;
+    auto graph = Named<muxc::Grid>(s.page, L"OvertoneEqGraph");
+    if (!graph || graph.ActualWidth() <= 0) return;
+    const auto eq = ot::extras::Eq();
+    if (auto line = Named<muxs::Path>(s.page, L"OvertoneEqLine")) line.Data(EqCurve(eq, graph.ActualWidth(), false));
+    if (auto fill = Named<muxs::Path>(s.page, L"OvertoneEqFill")) fill.Data(EqCurve(eq, graph.ActualWidth(), true));
+}
+
+std::wstring Decibels(double db) {
+    wchar_t text[16];
+    swprintf_s(text, std::abs(db - std::round(db)) < 0.05 ? L"%+.0f" : L"%+.1f", db);
+    return std::abs(db) < 0.05 ? L"0" : text;
+}
+
+// Makes the Equalizer tab show what is on now. `presets`: also rebuild the user's own presets in the list.
+void SyncEq(UiState& s, bool presets = false) try {
+    if (!s.page) return;
+    struct Quiet {  // no change events from what we set here, even if one of the calls throws
+        bool& flag;
+        bool before = std::exchange(flag, true);
+        ~Quiet() { flag = before; }
+    } quiet{s.syncing};
+    const std::wstring tag = ot::extras::GenreEq() ? L"genre" : ot::extras::CustomEq().empty() ? L"off" : ot::extras::CustomEq();
+    const bool ours = !ot::extras::CustomEq().empty();
+    if (auto combo = Named<muxc::ComboBox>(s.page, L"OvertoneEq")) {
+        auto items = combo.Items();
+        if (presets) {
+            while (items.Size() > kEqFixedItems) items.RemoveAtEnd();
+            for (auto const& name : ot::extras::SavedEqs()) {
+                muxc::ComboBoxItem item;
+                item.Content(winrt::box_value(name));
+                item.Tag(winrt::box_value(L"user:" + name));
+                items.Append(item);
+            }
+        }
+        for (uint32_t i = 0; i < items.Size(); ++i)
+            if (auto item = items.GetAt(i).try_as<muxc::ComboBoxItem>();
+                item && winrt::unbox_value_or<winrt::hstring>(item.Tag(), L"") == tag) { combo.SelectedIndex(int(i)); break; }
+    }
+    const auto eq = ot::extras::Eq();
+    for (size_t i = 0; i < eq.size(); ++i) {
+        if (auto band = Named<muxc::Slider>(s.page, (L"OvertoneEqBand" + std::to_wstring(i)).c_str())) band.Value(eq[i]);
+        if (auto value = Named<muxc::TextBlock>(s.page, (L"OvertoneEqValue" + std::to_wstring(i)).c_str())) value.Text(Decibels(eq[i]));
+    }
+    DrawEqCurve(s);
+    if (auto panel = Named<muxc::Grid>(s.page, L"OvertoneEqPanel")) panel.Opacity(ours && !ot::extras::EqBypass() ? 1.0 : 0.5);
+    if (auto bypass = Named<muxcp::ToggleButton>(s.page, L"OvertoneEqBypass")) {
+        bypass.IsEnabled(ours);
+        bypass.IsChecked(ours && ot::extras::EqBypass());
+    }
+    if (auto remove = Named<muxc::Button>(s.page, L"OvertoneEqDelete")) remove.IsEnabled(tag.rfind(L"user:", 0) == 0);
+    if (auto text = Named<muxc::TextBlock>(s.page, L"OvertoneEqPeak")) {
+        const double peak = eq[0] + *std::max_element(eq.begin() + 1, eq.end());
+        text.Text(!ours      ? std::wstring(L"The equalizer is off. Move a band to turn it on.")
+                  : peak > 0 ? L"Loudest band: " + Decibels(peak) + L" dB. Loud songs may distort; Auto preamp makes room for the boost."
+                             : L"Loudest band: " + Decibels(peak) + L" dB. No risk of distortion from the equalizer.");
+    }
+} catch (winrt::hresult_error const& e) {  // called from event handlers: an exception there would end Apple Music
+    Write(L"equalizer page failed: 0x%08X %s", static_cast<unsigned>(e.code()), e.message().c_str());
+}
+
+void WireEq(const muxc::Grid& page) {
+    if (auto combo = Named<muxc::ComboBox>(page, L"OvertoneEq"))
+        combo.SelectionChanged([](wf::IInspectable const& sender, auto&&) {
+            if (State().syncing) return;
+            auto item = sender.as<muxc::ComboBox>().SelectedItem().try_as<muxc::ComboBoxItem>();
+            const std::wstring tag(item ? winrt::unbox_value_or<winrt::hstring>(item.Tag(), L"") : winrt::hstring());
+            if (tag == L"genre") ot::extras::SetGenreEq(true);
+            else if (tag.empty() || tag == L"off") { ot::extras::SetGenreEq(false); ot::extras::SetCustomEq(L""); }
+            else ot::extras::SetCustomEq(tag);
+            SyncEq(State());
+        });
+    for (int i = 0; i <= 10; ++i) {
+        auto band = Named<muxc::Slider>(page, (L"OvertoneEqBand" + std::to_wstring(i)).c_str());
+        if (!band) continue;
+        band.ValueChanged([i](auto&&, muxcp::RangeBaseValueChangedEventArgs const& e) {
+            if (State().syncing) return;
+            auto eq = ot::extras::Eq();
+            eq[i] = e.NewValue();
+            ot::extras::SetEq(eq);
+            SyncEq(State());
+        });
+        // handled events too: the slider keeps its clicks to itself
+        band.AddHandler(mux::UIElement::DoubleTappedEvent(), winrt::box_value(mux::Input::DoubleTappedEventHandler([](wf::IInspectable const& sender, auto&&) {
+            if (auto slider = sender.try_as<muxc::Slider>()) slider.Value(0);
+        })), true);
+    }
+    if (auto graph = Named<muxc::Grid>(page, L"OvertoneEqGraph"))
+        graph.SizeChanged([](auto&&, auto&&) { try { DrawEqCurve(State()); } catch (...) {} });
+    if (auto bypass = Named<muxcp::ToggleButton>(page, L"OvertoneEqBypass"))
+        bypass.Click([](wf::IInspectable const& sender, auto&&) {
+            ot::extras::SetEqBypass(winrt::unbox_value_or<bool>(sender.as<muxcp::ToggleButton>().IsChecked(), false));
+            SyncEq(State());
+        });
+    if (auto automatic = Named<muxc::Button>(page, L"OvertoneEqAuto"))
+        automatic.Click([](auto&&, auto&&) {
+            auto eq = ot::extras::Eq();
+            eq[0] = -(std::max)(0.0, *std::max_element(eq.begin() + 1, eq.end()));
+            ot::extras::SetEq(eq);
+            SyncEq(State());
+        });
+    if (auto reset = Named<muxc::Button>(page, L"OvertoneEqReset"))
+        reset.Click([](auto&&, auto&&) { ot::extras::SetEq({}); SyncEq(State()); });
+    if (auto save = Named<muxc::Button>(page, L"OvertoneEqSave"))
+        save.Click([](auto&&, auto&&) {
+            auto box = Named<muxc::TextBox>(State().page, L"OvertoneEqName");
+            if (!box || !ot::extras::SaveEq(std::wstring(box.Text()))) return;
+            box.Text(L"");
+            SyncEq(State(), true);
+        });
+    if (auto remove = Named<muxc::Button>(page, L"OvertoneEqDelete"))
+        remove.Click([](auto&&, auto&&) { ot::extras::DeleteEq(); SyncEq(State(), true); });
+}
+
+// Shows Apple's own settings in the quick toggles; they stay greyed out if Apple Music does not hand them over.
+void SyncQuick(UiState& s) {
+    for (auto const& q : kQuick) {
+        auto toggle = Named<muxc::ToggleSwitch>(s.page, q.name);
+        if (!toggle) continue;
+        bool known = false;
+        try {
+            if (auto settings = AppleSettings()) {
+                toggle.IsOn(q.get(settings));
+                known = true;
+            }
+        } catch (...) {
+        }
+        toggle.IsEnabled(known);
+        if (!known) Write(L"quick toggle: Apple Music did not give its '%s' setting", q.label);
+    }
+    amp::IPlaybackSettings playback{nullptr};
+    try {
+        if (auto settings = AppleSettings()) playback = settings.PlaybackSettings();
+    } catch (...) {
+    }
+    auto read = [&](auto const& setting) {  // -1: not available
+        try {
+            return playback ? setting.get(playback) : -1;
+        } catch (...) {
+            return -1;
+        }
+    };
+    for (auto const& a : kSliders)
+        if (auto slider = Named<muxc::Slider>(s.page, a.name)) {
+            const int value = read(a);
+            const bool known = value >= a.low && value <= a.high;  // outside: another Apple Music version, leave it alone
+            slider.IsEnabled(known);
+            if (known) slider.Value(value);
+            else Write(L"%s: unexpected value %d, switched off", a.name, value);
+        }
+    for (auto const& a : kChoices)
+        if (auto combo = Named<muxc::ComboBox>(s.page, a.name)) {
+            const int value = read(a);
+            combo.IsEnabled(playback != nullptr);
+            combo.SelectedIndex(value >= 1 && value <= 3 ? value - 1 : -1);
+        }
+}
+
+// Hands a new value to Apple Music; `setting` is one of kSliders or kChoices.
+template <typename T>
+void SetApple(const T& setting, int value) {
+    if (State().syncing) return;
+    try {
+        if (auto settings = AppleSettings()) setting.set(Need(settings.PlaybackSettings()), value);
+        Write(L"%s: %d", setting.name, value);
+    } catch (winrt::hresult_error const& e) {
+        Write(L"%s failed: 0x%08X", setting.name, static_cast<unsigned>(e.code()));
+    }
+}
+
+void WireQuick(const muxc::Grid& page) {
+    for (auto const& a : kSliders)
+        if (auto slider = Named<muxc::Slider>(page, a.name))
+            slider.ValueChanged([&a](auto&&, muxcp::RangeBaseValueChangedEventArgs const& e) { SetApple(a, int(std::lround(e.NewValue()))); });
+    for (auto const& a : kChoices)
+        if (auto combo = Named<muxc::ComboBox>(page, a.name))
+            combo.SelectionChanged([&a](wf::IInspectable const& sender, auto&&) {
+                if (const int index = sender.as<muxc::ComboBox>().SelectedIndex(); index >= 0) SetApple(a, index + 1);
+            });
+    for (auto const& q : kQuick)
+        if (auto toggle = Named<muxc::ToggleSwitch>(page, q.name))
+            toggle.Toggled([&q](wf::IInspectable const& sender, auto&&) {
+                auto& st = State();
+                if (st.syncing) return;
+                try {
+                    const bool on = sender.as<muxc::ToggleSwitch>().IsOn();
+                    if (auto settings = AppleSettings()) q.set(settings, on);
+                    Write(L"quick toggle: %s %s", q.label, on ? L"on" : L"off");
+                } catch (winrt::hresult_error const& e) {
+                    Write(L"quick toggle '%s' failed: 0x%08X", q.label, static_cast<unsigned>(e.code()));
+                }
+            });
 }
 
 // Copies the font and position of Apple's own page title so ours sits exactly where "Home" does.
@@ -851,7 +1267,7 @@ void InjectPage(UiState& s) {
         tabs.SelectionChanged([](muxc::SelectorBar const& bar, auto&&) {
             try {
                 auto item = bar.SelectedItem();
-                ShowTab(State(), item && item.Name() == L"OvertoneTabSettings" ? 1 : 0);
+                ShowTab(State(), item ? std::wstring(item.Name()) : L"OvertoneTabThemes");
             } catch (...) {
             }
         });
@@ -888,14 +1304,28 @@ void InjectPage(UiState& s) {
         lyrics.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetFloatingLyrics(sender.as<muxc::ToggleSwitch>().IsOn());
         });
-    if (auto eq = Named<muxc::ComboBox>(page, L"OvertoneEq"))
-        eq.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
-            if (State().syncing) return;
-            const std::wstring tag = tagOf(sender);
-            if (tag == L"genre") ot::extras::SetGenreEq(true);
-            else if (tag.empty() || tag == L"off") { ot::extras::SetGenreEq(false); ot::extras::SetCustomEq(L""); }
-            else ot::extras::SetCustomEq(tag);  // a custom preset: clears genre EQ inside
+    if (auto visualizer = Named<muxc::ToggleSwitch>(page, L"OvertoneVisualizer"))
+        visualizer.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::vizview::SetBar(sender.as<muxc::ToggleSwitch>().IsOn());
         });
+    if (auto window = Named<muxc::ToggleSwitch>(page, L"OvertoneVizWindow"))
+        window.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::vizview::SetFloating(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
+    if (auto style = Named<muxc::ComboBox>(page, L"OvertoneVizStyle"))
+        style.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::vizview::SetStyle(tagOf(sender));
+        });
+    if (auto colors = Named<muxc::ComboBox>(page, L"OvertoneVizColors"))
+        colors.SelectionChanged([tagOf](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::vizview::SetColors(tagOf(sender));
+        });
+    if (auto art = Named<muxc::ToggleSwitch>(page, L"OvertoneArt"))
+        art.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::song::SetArtBackground(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
+    WireEq(page);
+    WireQuick(page);
     if (auto discord = Named<muxc::ToggleSwitch>(page, L"OvertoneDiscord"))
         discord.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetDiscord(sender.as<muxc::ToggleSwitch>().IsOn());
@@ -920,9 +1350,11 @@ void InjectPage(UiState& s) {
         try {
             auto& st = State();
             if (!st.pageOpen) return;
-            for (auto at = e.OriginalSource().try_as<mux::DependencyObject>(); at; at = muxm::VisualTreeHelper::GetParent(at))
-                if ((st.row && at == st.row) || (st.page && at == st.page)) return;  // our row, or our page itself
-            HidePage(st);
+            for (auto at = e.OriginalSource().try_as<mux::DependencyObject>(); at; at = muxm::VisualTreeHelper::GetParent(at)) {
+                if (st.row && at == st.row) return;
+                // the player bar is inside the NavigationView too: skipping a song must not close the page
+                if (auto part = at.try_as<mux::FrameworkElement>(); part && part.Name() == L"PaneContentGrid") return HidePage(st);
+            }
         } catch (...) {
         }
     }));
@@ -960,12 +1392,18 @@ void ShowPage(UiState& s) {
     pick(L"OvertoneSpeed", ot::player::Speed());
     pick(L"OvertoneEvery", ot::player::SmartEvery());
     if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
-    if (auto eq = Named<muxc::ComboBox>(s.page, L"OvertoneEq")) {
-        const std::wstring tag = ot::extras::GenreEq() ? L"genre" : ot::extras::CustomEq().empty() ? L"off" : ot::extras::CustomEq();
-        for (uint32_t i = 0; i < eq.Items().Size(); ++i)
-            if (auto item = eq.Items().GetAt(i).try_as<muxc::ComboBoxItem>();
-                item && std::wstring(winrt::unbox_value_or<winrt::hstring>(item.Tag(), L"")) == tag) { eq.SelectedIndex(int(i)); break; }
-    }
+    if (auto visualizer = Named<muxc::ToggleSwitch>(s.page, L"OvertoneVisualizer")) visualizer.IsOn(ot::vizview::Bar());
+    if (auto window = Named<muxc::ToggleSwitch>(s.page, L"OvertoneVizWindow")) window.IsOn(ot::vizview::Floating());
+    auto pickTag = [&](const wchar_t* name, const std::wstring& tag) {
+        if (auto combo = Named<muxc::ComboBox>(s.page, name))
+            for (uint32_t i = 0; i < combo.Items().Size(); ++i)
+                if (winrt::unbox_value_or<winrt::hstring>(combo.Items().GetAt(i).as<muxc::ComboBoxItem>().Tag(), L"") == tag) combo.SelectedIndex(int(i));
+    };
+    pickTag(L"OvertoneVizStyle", ot::vizview::Style());
+    pickTag(L"OvertoneVizColors", ot::vizview::Colors());
+    if (auto art = Named<muxc::ToggleSwitch>(s.page, L"OvertoneArt")) art.IsOn(ot::song::ArtBackground());
+    SyncEq(s, true);
+    SyncQuick(s);
     if (auto discord = Named<muxc::ToggleSwitch>(s.page, L"OvertoneDiscord")) discord.IsOn(ot::extras::Discord());
     if (auto preview = Named<muxc::ToggleSwitch>(s.page, L"OvertonePreview")) preview.IsOn(ot::core::Preview());
     s.syncing = false;
@@ -1375,6 +1813,14 @@ void TintRowIcon(UiState& s, const ot::Theme& theme) {
 
 namespace ot::ui {
 
+void SongChanged() {
+    try {
+        auto& s = State();
+        if (s.artTimer && s.artTimer.IsRunning() && ot::player::ArtworkUri() != s.artUri) RefreshArtwork(s, false);
+    } catch (...) {
+    }
+}
+
 bool IsFunctionValue(const std::wstring& value) {
     std::wstring v = Lower(Trim(value));
     return v.rfind(L"acrylic(", 0) == 0 || v.rfind(L"linear(", 0) == 0 || v.rfind(L"radial(", 0) == 0 ||
@@ -1551,6 +1997,9 @@ void ApplyTheme(const Theme& theme) {
         // the floating lyrics window wears the sidebar's colours (none: Apple Music's own look, plain frosted glass)
         ot::extras::SetLyricsLook(theme.Var(L"pane").empty() && theme.Var(L"bg").empty() ? nullptr : VarBrush(theme, {L"pane", L"bg"}, L"#FF262626"),
                                   theme.Var(L"text").empty() ? nullptr : VarBrush(theme, {L"text"}, L"#FFFFFFFF"));
+        Color accent{255, 250, 45, 72};
+        ParseColor(theme.Var(L"accent"), accent);
+        ot::vizview::SetTheme(accent, theme.Var(L"pane").empty() && theme.Var(L"bg").empty() ? nullptr : VarBrush(theme, {L"pane", L"bg"}, L"#FF262626"));
         PlaceRow(s);
         if (s.pageOpen) FillCards(s);
         if (s.nav) ot::player::Attach(s.nav, theme.Var(L"accent"));

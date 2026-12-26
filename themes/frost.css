@@ -80,6 +80,12 @@ SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @float; BorderBr
 /* ---- popups (Apple Music's menus are dark; the ink above would vanish on them) ---- */
 MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @popup; BorderBrush: @hairline; }
 
+/* ---- MiniPlayer, fullscreen player and word-by-word lyrics ---- */
+MiniPlayerPage > Grid, FullScreenPlayerPage > Grid { Background: #FFE9EFF7; }
+FullScreenPlayerPage #immersionLockup { Opacity: 0.25; }  /* Apple's moving artwork, over the theme's background */
+MiniPlayerView Button FontIcon, FullScreenPlayerView Button FontIcon { Foreground: @text; }
+KaraokeLyricsLine { SungColor: @accent; UnsungColor: #801B2433; BackgroundSungColor: @accent; TranslationColor: @subtext; }
+
 /* ---- sliders (volume): the theme accent instead of the Windows one ---- */
 Slider                          { Foreground: @accent; }
 Rectangle#HorizontalDecreaseRect { Fill: @accent; }

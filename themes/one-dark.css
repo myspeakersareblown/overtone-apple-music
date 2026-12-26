@@ -65,6 +65,12 @@ NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; Borde
 SplitView#ContentSplitView                        { PaneBackground: @pane; }
 SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 1,0,0,0; }
 
+/* ---- MiniPlayer, fullscreen player and word-by-word lyrics ---- */
+MiniPlayerPage > Grid, FullScreenPlayerPage > Grid { Background: @bg; }
+FullScreenPlayerPage #immersionLockup { Opacity: 0.4; }  /* Apple's moving artwork, over the theme's background */
+MiniPlayerView Button FontIcon, FullScreenPlayerView Button FontIcon { Foreground: @text; }
+KaraokeLyricsLine { SungColor: @accent; UnsungColor: #80ABB2BF; BackgroundSungColor: @accent; TranslationColor: @subtext; }
+
 /* ---- sliders (volume): the theme accent instead of the Windows one ---- */
 Slider                          { Foreground: @accent; }
 Rectangle#HorizontalDecreaseRect { Fill: @accent; }
