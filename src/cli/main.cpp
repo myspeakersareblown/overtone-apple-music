@@ -49,15 +49,39 @@ fs::path DataDir() {
     return p;
 }
 
+std::string FileText(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Installs or updates one bundled theme. A copy of what we last installed is kept, so a theme the user edited is
+// left alone. Versions before 0.2.6 kept no such copy: there the old file is moved to themes\old first.
+void InstallTheme(const fs::path& from, const fs::path& themes) {
+    std::error_code ec;
+    const fs::path to = themes / from.filename(), shipped = themes / L"shipped" / from.filename(), old = themes / L"old" / from.filename();
+    const std::string fresh = FileText(from);
+    if (fresh.empty()) return;
+    const bool known = fs::exists(shipped, ec);
+    if (fs::exists(to, ec)) {
+        const std::string mine = FileText(to);
+        if (known && (FileText(shipped) == fresh || mine != FileText(shipped))) return;  // up to date, or edited
+        if (!known && mine != fresh) {
+            fs::create_directories(old.parent_path(), ec);
+            if (!fs::copy_file(to, old, fs::copy_options::overwrite_existing, ec)) return;
+        }
+    }
+    fs::create_directories(shipped.parent_path(), ec);
+    if (fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec))
+        fs::copy_file(from, shipped, fs::copy_options::overwrite_existing, ec);
+}
+
 void EnsureDataDir(const fs::path& data) {
     std::error_code ec;
     for (auto sub : {L"themes", L"logs", L"dumps", L"bin"}) fs::create_directories(data / sub, ec);
-    // Ship bundled themes without overwriting the user's edits.
     fs::path bundled = ExeDir() / L"themes";
     if (fs::exists(bundled))
         for (auto& f : fs::directory_iterator(bundled, ec))
-            if (f.path().extension() == L".css" && !fs::exists(data / L"themes" / f.path().filename()))
-                fs::copy_file(f.path(), data / L"themes" / f.path().filename(), ec);
+            if (f.path().extension() == L".css") InstallTheme(f.path(), data / L"themes");
     if (!fs::exists(data / L"overtone.ini")) std::ofstream(data / L"overtone.ini") << "theme=midnight\n";
 }
 

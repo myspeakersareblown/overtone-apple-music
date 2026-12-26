@@ -12,16 +12,16 @@
 @preview: #FF191724 #FF26233A #FFEBBCBA;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF191724, #FF28232E);   /* base */
-@pane:    #FF1F1D2E;   /* surface */
-@bar:     #FF1F1D2E;   /* surface */
-@card:    #FF26233A;   /* overlay */
+@bg:      mesh(#FF191724, #FF28232E, #21EBBCBA 86 4 52 48, #1EC4A7E7 6 58 50 58, #149CCFD8 56 114 62 40);   /* base */
+@pane:    mesh(#FF222031, #FF1B1A28, #1CC4A7E7 20 -4 120 30, #1CEBBCBA 90 104 120 36);   /* surface */
+@bar:     linear(180, #FF2B2939, #FF1B1928);   /* surface */
+@card:    linear(180, #FF353248, #FF232035);   /* overlay */
 @text:    #FFE0DEF4;   /* text */
-@subtext: #FF908CAA;   /* subtle */
+@subtext: #FF9793AF;   /* subtle */
 @icon:    #FFC4A7E7;   /* iris */
 @accent:  #FFEBBCBA;   /* rose */
-@edge:    #FF403D52;   /* borders on the now-playing display and search box */
-@hairline: #FF21202E;  /* pane separators, player bar outline: highlight low */
+@edge:    linear(180, #70F2D3D2, #1AEBBCBA);   /* borders on the now-playing display and search box */
+@hairline:linear(180, #48F2D3D2, #14EBBCBA);  /* pane separators, player bar outline: highlight low */
 @heading: #FFE0DEF4;   /* text */
 @alt:     #FF9CCFD8;   /* foam: right-side player buttons */
 

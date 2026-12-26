@@ -13,16 +13,16 @@
 @preview: #FF1E1E2E #FF313244 #FFCBA6F7;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF1E1E2E, #FF2A283C);   /* Base */
-@pane:    #FF181825;   /* Mantle */
-@bar:     #FF181825;   /* Mantle */
-@card:    #FF313244;   /* Surface0 */
+@bg:      mesh(#FF1E1E2E, #FF2A283C, #40CBA6F7 86 4 52 48, #3AB4BEFE 6 58 50 58, #26F5C2E7 56 114 62 40);   /* Base */
+@pane:    mesh(#FF1B1B28, #FF151521, #40B4BEFE 20 -4 120 30, #40CBA6F7 90 104 120 36);   /* Mantle */
+@bar:     linear(180, #FF252531, #FF151520);   /* Mantle */
+@card:    linear(180, #FF3F4051, #FF2D2E3F);   /* Surface0 */
 @text:    #FFCDD6F4;   /* Text */
-@subtext: #FFA6ADC8;   /* Subtext0 */
+@subtext: #FFA9AFCA;   /* Subtext0 */
 @icon:    #FFB4BEFE;   /* Lavender */
 @accent:  #FFCBA6F7;   /* Mauve */
-@edge:    #FF45475A;   /* borders on the now-playing display and search box */
-@hairline: #FF313244;  /* pane separators, player bar outline: Surface0 */
+@edge:    linear(180, #70DDC5FA, #1ACBA6F7);   /* borders on the now-playing display and search box */
+@hairline:linear(180, #48DDC5FA, #14CBA6F7);  /* pane separators, player bar outline: Surface0 */
 @heading: #FFCDD6F4;   /* Text */
 @alt:     #FFF5C2E7;   /* Pink: right-side player buttons */
 

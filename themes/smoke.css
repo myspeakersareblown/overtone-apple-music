@@ -1,72 +1,67 @@
 /* ==========================================================================
-   Smoked Glass
+   Smoke
    --------------------------------------------------------------------------
-   Liquid glass. The window itself is
-   see-through, so your desktop shows around and between the panes; the
-   sidebar, the pages, the lyrics pane and a capsule for the player bar float as
-   glass panes, smoked dark, each with a rim of light: bright at the top-left
-   corner, gone along the middle, back at the bottom-right.
+   Charcoal haze with violet light falling through it.
    ========================================================================== */
 
-@title:   Smoked Glass;
-@desc:    Dark tinted glass with a violet glow;
-@preview: #B0101016 #66FFFFFF #FFB69CFF;
+@title:   Smoke;
+@desc:    Charcoal haze with violet light;
+@preview: #FF101016 #FF26242F #FFB69CFF;
 
-/* ---- palette ---- */
-@desktop: linear(135, #FF1F4E79, #FF5B3A8C, #FFB0507A);   /* preview only: stands in for the artwork */
-@bg:      #FF0B0D12;   /* preview only */
-@pane:    #990A0A0E;   /* preview only */
-@bar:     #990A0A0E;   /* preview only */
-@card:    #1FFFFFFF;
-@glass:   acrylic(#FF0A0A0E, 0.82, 0.3, #F20A0A0E);   /* every pane */
-@haze:     #4D18141F;   /* a light wash of the theme colour over the desktop */
-@backdrop: clear;   /* no window material: the desktop shows between the panes */
-@rim:     linear(135, #B3FFFFFF, #4DFFFFFF, #12FFFFFF, #08FFFFFF, #1FFFFFFF, #73FFFFFF);
-@text:    #FFF3F0FB;
-@subtext: #FFAEA7C8;
-@icon:    #F2FFFFFF;
-@accent:  #FFB69CFF;
-@heading: #FFFAF8FF;
+/* ---- palette (the Themes page preview reads these names) ---- */
+@bg:      mesh(#FF0C0C12, #FF131219, #48B69CFF 80 8 50 48, #28FFFFFF 14 32 46 32, #445B6B9A 44 108 72 48);  /* window and page background */
+@pane:    mesh(#FF0B0B10, #FF101017, #40CFC3F2 20 -4 120 30, #40B69CFF 90 104 120 36);  /* sidebar, lyrics/queue pane */
+@bar:     linear(180, #FF25232F, #FF15131E);  /* top player bar */
+@card:    linear(180, #FF302D3D, #FF1D1B2A);  /* now-playing display, search box */
+@text:    #FFF3F0FB;  /* primary text */
+@subtext: #FFAEA7C8;  /* secondary text */
+@icon:    #FFCFC3F2;  /* sidebar icons, Themes row icon */
+@accent:  #FFB69CFF;  /* selection bar, app name */
+@edge:    linear(180, #70D0BFFF, #1AB69CFF);  /* borders on the now-playing display and search box */
+@hairline:linear(180, #48D0BFFF, #14B69CFF); /* pane separators, player bar outline */
+@heading: #FFFAF8FF;  /* page and card titles */
 
-/* ---- text ---- */
+/* ---- text (first, so the named rules below win) ---- */
 TextBlock                   { Foreground: @text; }
-TextBlock#TitleTextBlock    { Foreground: @heading; FontFamily: Segoe UI Variable Display; }
+TextBlock#TitleTextBlock    { Foreground: @heading; }
 TextBlock#SubtitleTextBlock { Foreground: @subtext; }
-TextBlock#AppName           { Foreground: @heading; FontFamily: Segoe UI Variable Display; FontSize: 18; FontWeight: SemiBold; }
 
-/* ---- the window: nothing behind the panes, so the desktop shows through ---- */
-ContentPresenter#ClientAreaPresenter         { Background: transparent; }
-Grid#PageRoot                                { Background: @haze; }
-NavigationView#NavView > Grid#RootGrid       { Background: transparent; }
+/* display cut of Segoe UI Variable for titles and the app name; icon glyphs keep their icon font */
+TextBlock#TitleTextBlock, TextBlock#AppName { FontFamily: Segoe UI Variable Display; }
+
+/* ---- window and pages ---- */
+Grid#PageRoot { Background: @bg; }
+NavigationView#NavView > Grid#RootGrid { Background: transparent; }
+/* the grid behind every page, then the pages themselves (Apple Music paints both #FF1C1C1C) */
+SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: @bg; }
+ContentPage        { Background: @bg; }
+Frame#ContentFrame { Background: transparent; }
+/* NavigationView content layer (30% gray by default, also behind the player bar) */
 Grid#ContentRoot > Border > Grid#ContentGrid { Background: transparent; }
-ContentPage                                  { Background: transparent; }
-Frame#ContentFrame                           { Background: transparent; }
-Grid#OvertonePage                            { Background: transparent; }
-AMP.UI.Controls.BackDrop                     { Opacity: 0; }
-
-/* ---- panes: floating frosted glass with a rim of light ---- */
-SplitView#RootSplitView                        { PaneBackground: transparent; }
-SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 14,14,7,14; Width: 269; HorizontalAlignment: Left; }
-SplitView#ContentSplitView > Grid > Grid#ContentRoot > Border > Grid { Background: transparent; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 7,78,14,14; }
-SplitView#ContentSplitView                        { PaneBackground: transparent; }
-SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 24; Margin: 7,78,14,14; Width: 339; HorizontalAlignment: Right; }
+Grid#OvertonePage  { Background: @bg; }
+/* Apple's grey band behind the page header (search and sort buttons) */
+AMP.UI.Controls.BackDrop { Opacity: 0; }
 
 /* ---- sidebar ---- */
-/* the back arrow sat across the panel's corner: tuck it inside, level with the header */
-Button#NavigationViewBackButton  { Margin: 22,16,0,0; }
-#MainSidebar FontIcon                 { Foreground: @icon; }
-Rectangle#SelectionIndicator          { Fill: @accent; }
-#AutoSuggestArea Border#BorderElement { Background: #1AFFFFFF; BorderBrush: #33FFFFFF; BorderThickness: 1; CornerRadius: 12; }
+SplitView#RootSplitView                        { PaneBackground: @pane; }
+SplitView#RootSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 0,0,1,0; }
+TextBlock#AppName                              { Foreground: @accent; }
+#MainSidebar FontIcon                          { Foreground: @icon; }
+Rectangle#SelectionIndicator                   { Fill: @accent; }
+#AutoSuggestArea Border#BorderElement          { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 12; }
 
-/* ---- player bar: a glass capsule; the song sits on it with no box of its own ---- */
-Grid#TransportBar     { Background: @glass; BorderBrush: @rim; BorderThickness: 1; CornerRadius: 40; Margin: 7,10,150,0; }
-NowPlayingControl#LCD { Background: transparent; BorderThickness: 0; }
-Grid#LCD              { Background: transparent; }
+/* ---- player bar: a rounded slab floating on the page, clear of the window buttons ---- */
+Grid#TransportBar                 { Background: @bar; BorderBrush: @hairline; BorderThickness: 1; CornerRadius: 18; Margin: 7,10,150,0; }
+NowPlayingControl#LCD             { Background: @card; BorderBrush: @edge; BorderThickness: 1; CornerRadius: 10; }
 #TransportControl AppBarButton, #TransportControl ToggleButton,
 #NowPlayingToggleButtons ToggleButton, #NowPlayingToggleButtons Button { CornerRadius: 20; }
 #TransportControl AppBarButton > Grid#Root { CornerRadius: 20; }
 #TransportControl FontIcon        { Foreground: @text; }
-#NowPlayingToggleButtons FontIcon { Foreground: @icon; }
+#NowPlayingToggleButtons FontIcon { Foreground: @accent; }
+
+/* ---- lyrics / queue pane (right side) ---- */
+SplitView#ContentSplitView                        { PaneBackground: @pane; }
+SplitView#ContentSplitView > Grid > Grid#PaneRoot { Background: @pane; BorderBrush: @hairline; BorderThickness: 1,0,0,0; }
 
 /* ---- MiniPlayer, fullscreen player and word-by-word lyrics ---- */
 MiniPlayerPage > Grid, FullScreenPlayerPage > Grid { Background: @bg; }
@@ -91,4 +86,4 @@ ListViewItemPresenter      { PointerOverBackground: #1AB69CFF; PressedBackground
 Button#PlayButtonWithBackground { Background: @card; BorderThickness: 0; CornerRadius: 18; }
 
 /* ---- pop-ups (volume, AirPlay, menus, tooltips) ---- */
-MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @pane; CornerRadius: 12; }
+MenuFlyoutPresenter, FlyoutPresenter, ToolTip { Background: @pane; BorderBrush: @hairline; CornerRadius: 12; }

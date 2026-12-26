@@ -337,7 +337,7 @@ void RecordApplied(InstanceHandle h, unsigned index) {
 // h == 0 means the element left the tree: then the object we hold is the only way back to it.
 void ClearApplied(InstanceHandle h, Applied& a) {
     InstanceHandle cur = h;
-    if (!cur && a.obj) {
+    if (!cur && a.obj && !a.props.empty()) {
         InstanceHandle fresh = 0;
         if (SUCCEEDED(g_diag->GetHandleFromIInspectable(a.obj, &fresh)) && fresh) cur = fresh;
         else if (SUCCEEDED(g_diag->RegisterInstance(a.obj, &fresh)) && fresh) cur = fresh;
@@ -513,6 +513,8 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_OT_RELOAD: {
         g_paused = false;
         RestoreThread(tid);
+        ot::ui::StopArtwork();  // no element uses the last theme's brushes and covers any more: free them
+        ReleaseValues(tid);
         QueueAllForThread(tid);
         g_setOk = 0;
         g_setFailed = 0;
@@ -870,6 +872,8 @@ public:
                 // clearing, so nothing Overtone set survives on objects the app may show again later.
                 std::vector<InstanceHandle> stack{el.Handle};
                 auto root = g_nodes.find(el.Handle);
+                // our own elements never come back once removed, so there is nothing to clear on them
+                const bool own = root != g_nodes.end() && root->second.name.rfind(L"Overtone", 0) == 0;
                 if (root != g_nodes.end()) Unlink(root->second.parent, el.Handle);
                 while (!stack.empty()) {
                     InstanceHandle cur = stack.back();
@@ -881,6 +885,7 @@ public:
                     }
                     auto a = g_applied.find(cur);
                     if (a != g_applied.end()) {
+                        if (own) a->second.props.clear();
                         q.clear.push_back(std::move(a->second));
                         g_applied.erase(a);
                     }
@@ -890,7 +895,10 @@ public:
             }
             if (!q.posted) { q.posted = true; post = true; }
         }
-        if (post && wnd) PostMessageW(wnd, WM_OT_FLUSH, 0, 0);
+        if (post && !PostMessageW(wnd, WM_OT_FLUSH, 0, 0)) {  // the queue is full: the next change tries again
+            std::lock_guard g(g_lock);
+            g_queues[tid].posted = false;
+        }
         return S_OK;
     }
 
@@ -962,7 +970,14 @@ void SetIniValue(const std::wstring& key, const std::wstring& value) {
     int n = WideCharToMultiByte(CP_UTF8, 0, out.data(), static_cast<int>(out.size()), nullptr, 0, nullptr, nullptr);
     std::string bytes(n, '\0');
     WideCharToMultiByte(CP_UTF8, 0, out.data(), static_cast<int>(out.size()), bytes.data(), n, nullptr, nullptr);
-    std::ofstream(g_dataDir + L"\\overtone.ini", std::ios::binary | std::ios::trunc).write(bytes.data(), bytes.size());
+    // Swapped in whole, so a crash or a reader half-way never sees an empty settings file.
+    const std::wstring path = g_dataDir + L"\\overtone.ini", fresh = path + L".new";
+    std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
+    file.write(bytes.data(), bytes.size());
+    file.close();
+    if (file && MoveFileExW(fresh.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+    DeleteFileW(fresh.c_str());
+    std::ofstream(path, std::ios::binary | std::ios::trunc).write(bytes.data(), bytes.size());  // someone has it open
 }
 // The watcher sees overtone.ini change and reloads once; no explicit signal (that reloaded twice).
 void SetActiveTheme(const std::wstring& name) { SetIniValue(L"theme", name); }

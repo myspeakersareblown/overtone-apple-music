@@ -12,16 +12,16 @@
 @preview: #FF2E3440 #FF3B4252 #FF88C0D0;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF2E3440, #FF343E4A);   /* nord0 */
-@pane:    #FF3B4252;   /* nord1 */
-@bar:     #FF3B4252;   /* nord1 */
-@card:    #FF434C5E;   /* nord2 */
+@bg:      mesh(#FF2E3440, #FF343E4A, #4088C0D0 86 4 52 48, #3A81A1C1 6 58 50 58, #268FBCBB 56 114 62 40);   /* nord0 */
+@pane:    mesh(#FF3E4555, #FF343A48, #2E81A1C1 20 -4 120 30, #2E88C0D0 90 104 120 36);   /* nord1 */
+@bar:     linear(180, #FF464C5C, #FF333947);   /* nord1 */
+@card:    linear(180, #FF505969, #FF3E4656);   /* nord2 */
 @text:    #FFD8DEE9;   /* nord4 */
 @subtext: #A6D8DEE9;   /* nord4 at 65% */
 @icon:    #FF81A1C1;   /* nord9 */
 @accent:  #FF88C0D0;   /* nord8 */
-@edge:    #FF4C566A;   /* borders on the now-playing display and search box */
-@hairline: #FF434C5E;  /* pane separators, player bar outline: nord2 */
+@edge:    linear(180, #70B2D6E0, #1A88C0D0);   /* borders on the now-playing display and search box */
+@hairline:linear(180, #48B2D6E0, #1488C0D0);  /* pane separators, player bar outline: nord2 */
 @heading: #FFECEFF4;   /* nord6 */
 @alt:     #FF8FBCBB;   /* nord7: right-side player buttons */
 

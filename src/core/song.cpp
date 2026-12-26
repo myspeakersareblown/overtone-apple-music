@@ -14,6 +14,8 @@ namespace amp = winrt::AMP::Services;
 namespace ampm = winrt::AMP::Services::CommonModels;
 namespace ampc = winrt::AMP::UI::Controls;
 namespace ampv = winrt::AMP::UI::Views;
+namespace muco = winrt::Microsoft::UI::Composition;
+using winrt::Windows::UI::Color;
 namespace wf = winrt::Windows::Foundation;
 namespace mux = winrt::Microsoft::UI::Xaml;
 namespace muxc = winrt::Microsoft::UI::Xaml::Controls;
@@ -53,13 +55,10 @@ struct State {
     std::vector<std::pair<mux::FrameworkElement, wf::IInspectable>> widths;  // each button and its own local width
     muxc::MenuFlyoutItem title{nullptr}, add{nullptr}, download{nullptr}, lyrics{nullptr}, progress{nullptr};
 
-    bool art = false;
-    muxc::SplitView split{nullptr};
-    muxc::Panel artHost{nullptr};
-    ampc::ImmersionLockup lockup{nullptr};
-    winrt::event_token openedToken{}, closedToken{}, renderToken{};
-    winrt::hstring artShown;
-    mud::DispatcherQueueTimer artTimer{nullptr};
+    muxc::Panel driftHost{nullptr};
+    muxc::Border drift{nullptr};
+    std::vector<std::pair<muco::CompositionColorGradientStop, muco::CompositionColorGradientStop>> glows;  // middle, edge
+    Color glowColors[2]{{255, 250, 45, 72}, {255, 250, 45, 72}};
 };
 // Never destroyed: it holds Apple Music objects, which must not be released while the process exits.
 State& g = *new State();
@@ -105,68 +104,66 @@ int64_t Position(const ampm::NowPlayingItem& now) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now.CurrentPosition()).count();
 }
 
-// ---------------------------------------------------------------- animated artwork
+// ---------------------------------------------------------------- moving colours behind the lyrics
 
-void ShowArt() {
-    if (!g.lockup || !g.split) return;
-    const bool open = g.split.IsPaneOpen();
-    g.lockup.Visibility(open ? mux::Visibility::Visible : mux::Visibility::Collapsed);
-    if (open) {
-        auto now = Now();
-        auto cover = now ? now.Artwork() : nullptr;
-        const winrt::hstring where = cover ? ampv::UIBroker::GetImageURIString(cover, 600, 600) : winrt::hstring{};
-        if (where != g.artShown) {
-            g.artShown = where;
-            g.lockup.ImageLocation(where);
-        }
+void TintDrift() {
+    for (size_t i = 0; i < g.glows.size(); ++i) {
+        const Color c = g.glowColors[i];
+        g.glows[i].first.Color({28, c.R, c.G, c.B});  // faint: the lyrics stay readable in every theme
+        g.glows[i].second.Color({0, c.R, c.G, c.B});
     }
-    g.lockup.Animated(open);  // no drawing behind a closed pane
 }
 
-void CloseArt() {
-    if (g.artTimer) g.artTimer.Stop();
-    g.artTimer = nullptr;
-    Guard(L"removing the animated artwork", [] {
-        if (g.split) {
-            g.split.PaneOpened(g.openedToken);
-            g.split.PaneClosed(g.closedToken);
-        }
-        if (g.lockup) {
-            g.lockup.OnRender(g.renderToken);
-            g.lockup.Animated(false);
-        }
+void CloseDrift() {
+    Guard(L"removing the moving colours", [] {
         uint32_t index = 0;
-        if (g.artHost && g.lockup && g.artHost.Children().IndexOf(g.lockup, index)) g.artHost.Children().RemoveAt(index);
+        if (g.driftHost && g.drift && g.driftHost.Children().IndexOf(g.drift, index)) g.driftHost.Children().RemoveAt(index);
     });
-    g.lockup = nullptr;
-    g.artHost = nullptr;
-    g.split = nullptr;
-    g.artShown = {};
+    g.drift = nullptr;
+    g.driftHost = nullptr;
+    g.glows.clear();
 }
 
-void OpenArt() {
-    if (g.lockup || !g.root) return;
+// Two soft glows wandering over the pane's own colour. They run on the compositor, not on the UI thread.
+void OpenDrift() {
+    if (g.drift || !g.root) return;
     auto split = ot::ui::FindNamed(g.root.Content(), L"ContentSplitView").try_as<muxc::SplitView>();
     auto pane = split ? ot::ui::FindNamed(split, L"PaneRoot").try_as<muxc::Grid>() : nullptr;
-    if (!pane) return Write(L"animated artwork: no lyrics pane found");
-    ampc::ImmersionLockup lockup;
-    lockup.IsHitTestVisible(false);
-    lockup.Opacity(0.5);  // the theme's own pane colour keeps the text readable
+    if (!pane) return Write(L"moving colours: no lyrics pane found");
+    muxc::Border host;
+    host.IsHitTestVisible(false);
     const auto pad = pane.Padding();
-    lockup.Margin({-pad.Left, -pad.Top, -pad.Right, -pad.Bottom});
-    muxc::Grid::SetColumnSpan(lockup, 16);
-    muxc::Grid::SetRowSpan(lockup, 16);
-    g.renderToken = lockup.OnRender([](auto&&, auto&&) {
-        static std::atomic<bool> told{false};
-        if (!told.exchange(true)) Write(L"animated artwork: first picture drawn");
-    });
-    pane.Children().InsertAt(0, lockup);  // first: behind the lyrics
-    g.split = split;
-    g.artHost = pane;
-    g.lockup = lockup;
-    g.openedToken = split.PaneOpened([](auto&&, auto&&) { Guard(L"animated artwork", ShowArt); });
-    g.closedToken = split.PaneClosed([](auto&&, auto&&) { Guard(L"animated artwork", ShowArt); });
-    ShowArt();
+    host.Margin({-pad.Left, -pad.Top, -pad.Right, -pad.Bottom});
+    muxc::Grid::SetColumnSpan(host, 16);
+    muxc::Grid::SetRowSpan(host, 16);
+    auto compositor = mux::Hosting::ElementCompositionPreview::GetElementVisual(host).Compositor();
+    auto all = compositor.CreateContainerVisual();
+    all.RelativeSizeAdjustment({1, 1});
+    all.Clip(compositor.CreateInsetClip());
+    const winrt::Windows::Foundation::Numerics::float3 paths[2][3] = {{{-0.8f, -0.3f, 0}, {0.0f, 0.2f, 0}, {-0.5f, 0.5f, 0}},
+                                                                      {{0.0f, 0.5f, 0}, {-0.8f, 0.3f, 0}, {-0.1f, -0.3f, 0}}};
+    for (int i = 0; i < 2; ++i) {
+        auto middle = compositor.CreateColorGradientStop(), edge = compositor.CreateColorGradientStop();
+        edge.Offset(1);
+        auto brush = compositor.CreateRadialGradientBrush();
+        brush.ColorStops().Append(middle);
+        brush.ColorStops().Append(edge);
+        g.glows.push_back({middle, edge});
+        auto glow = compositor.CreateSpriteVisual();
+        glow.Brush(brush);
+        glow.RelativeSizeAdjustment({1.8f, 0.9f});
+        auto wander = compositor.CreateVector3KeyFrameAnimation();
+        for (int k = 0; k < 4; ++k) wander.InsertKeyFrame(k / 3.0f, paths[i][k % 3]);
+        wander.Duration(std::chrono::seconds(i ? 31 : 23));
+        wander.IterationBehavior(muco::AnimationIterationBehavior::Forever);
+        glow.StartAnimation(L"RelativeOffsetAdjustment", wander);
+        all.Children().InsertAtTop(glow);
+    }
+    TintDrift();
+    mux::Hosting::ElementCompositionPreview::SetElementChildVisual(host, all);
+    pane.Children().InsertAt(0, host);  // first: behind the lyrics
+    g.driftHost = pane;
+    g.drift = host;
 }
 
 // ---------------------------------------------------------------- a song that won't play
@@ -261,7 +258,6 @@ void Refresh() {
         g.song = now.PlayQueueItemID();
         ot::vizview::SongChanged();
     }
-    if (g.lockup) ShowArt();
 }
 
 void Changed(winrt::hstring const& name) {  // any thread
@@ -490,7 +486,7 @@ void Attach(const mux::FrameworkElement& shuffle, winrt::Microsoft::UI::WindowId
     g.attached = true;
     Guard(L"following the player", Hook);
     Guard(L"song menu", [&] { AddSongMenu(shuffle); });
-    if (ot::core::IniValue(L"art-background", L"0") == L"1") SetArtBackground(true);
+    if (ot::core::IniValue(L"art-background", L"0") == L"1") SetMovingColors(true);
 }
 
 void Detach() {
@@ -500,27 +496,23 @@ void Detach() {
     if (g.stuckTimer) g.stuckTimer.Stop();
     Guard(L"closing the message", CloseBar);
     Guard(L"song menu", RemoveSongMenu);
-    CloseArt();
-    if (g.art) ot::core::SetIniValue(L"art-background", L"1");
-    g.art = false;
+    CloseDrift();
     g.root = nullptr;
 }
 
-bool ArtBackground() { return g.art; }
+bool MovingColors() { return g.drift != nullptr; }
 
-void SetArtBackground(bool on) {
-    // Saved as on only once it has run for a while, so it can never stop Apple Music from starting.
-    ot::core::SetIniValue(L"art-background", L"0");
-    if (!on) CloseArt();
-    else Guard(L"animated artwork", OpenArt);
-    g.art = on && g.lockup;
-    if (g.art) {
-        g.artTimer = Once(std::chrono::seconds(10), [] { ot::core::SetIniValue(L"art-background", L"1"); });
-        g.artTimer.Start();
-    } else if (on) {
-        CloseArt();
-    }
-    Write(L"animated artwork %s", g.art ? L"on" : L"off");
+void SetMovingColors(bool on) {
+    if (on) Guard(L"moving colours", OpenDrift);
+    if (!g.drift || !on) CloseDrift();  // switched off, or it failed half-way
+    ot::core::SetIniValue(L"art-background", on ? L"1" : L"0");
+    Write(L"moving colours %s", g.drift ? L"on" : L"off");
+}
+
+void SetTheme(Color accent, Color second) {
+    g.glowColors[0] = accent;
+    g.glowColors[1] = second;
+    Guard(L"moving colours", TintDrift);
 }
 
 bool SelfCheck() {

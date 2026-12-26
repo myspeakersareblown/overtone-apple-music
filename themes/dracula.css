@@ -12,16 +12,16 @@
 @preview: #FF0A090C #FF16131A #FFFF79C6;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF0A090C, #FF1B1119);   /* near black */
-@pane:    #FF0F0D12;   /* sidebar, lyrics pane */
-@bar:     #FF120F15;   /* player bar */
-@card:    #FF1C1720;   /* pills */
+@bg:      mesh(#FF0A090C, #FF1B1119, #40FF79C6 86 4 52 48, #3AFF79C6 6 58 50 58, #26FF79C6 56 114 62 40);   /* near black */
+@pane:    mesh(#FF131116, #FF0D0B10, #40FF79C6 20 -4 120 30, #40FF79C6 90 104 120 36);   /* sidebar, lyrics pane */
+@bar:     linear(180, #FF1F1C22, #FF0F0D12);   /* player bar */
+@card:    linear(180, #FF2C2730, #FF1A151D);   /* pills */
 @text:    #FFF8F8F2;   /* Dracula foreground */
 @subtext: #B3F8F8F2;   /* foreground at 70% */
 @icon:    #FFFF79C6;   /* pink */
 @accent:  #FFFF79C6;   /* pink */
-@edge:    #59FF5555;   /* red rims on the now-playing display and search box */
-@hairline: #40FF5555;  /* red hairlines: pane separators, player bar outline */
+@edge:    linear(180, #70FFA8DA, #1AFF79C6);   /* red rims on the now-playing display and search box */
+@hairline:linear(180, #48FFA8DA, #14FF79C6);  /* red hairlines: pane separators, player bar outline */
 @heading: #FFF8F8F2;
 @alt:     #FFFF79C6;   /* right-side player buttons */
 @red:     #FFFF5555;   /* the little bit of red */

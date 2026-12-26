@@ -28,16 +28,16 @@ Overtone restyles the Microsoft Store version of Apple Music while it runs. Pick
 <tr>
 <td align="center"><img src="docs/images/catppuccin.png" width="250"><br><sub><b>Catppuccin</b></sub></td>
 <td align="center"><img src="docs/images/aurora.png" width="250"><br><sub><b>Aurora</b></sub></td>
-<td align="center"><img src="docs/images/nord.png" width="250"><br><sub><b>Nord</b></sub></td>
+<td align="center"><img src="docs/images/sakura.png" width="250"><br><sub><b>Sakura</b></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/images/tokyonight.png" width="250"><br><sub><b>Tokyo Night</b></sub></td>
-<td align="center"><img src="docs/images/oled.png" width="250"><br><sub><b>OLED Black</b></sub></td>
-<td align="center"><img src="docs/images/cyberpunk.png" width="250"><br><sub><b>Cyberpunk</b></sub></td>
+<td align="center"><img src="docs/images/blood-moon.png" width="250"><br><sub><b>Blood Moon</b></sub></td>
+<td align="center"><img src="docs/images/arctic.png" width="250"><br><sub><b>Arctic</b></sub></td>
+<td align="center"><img src="docs/images/matrix.png" width="250"><br><sub><b>Matrix</b></sub></td>
 </tr>
 </table>
 
-31 themes in all — Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave, Cyberpunk, OLED
+31 themes in all, most painted with soft layered light instead of one flat color — Catppuccin, Nord, Dracula, Tokyo Night, Rosé Pine, Gruvbox, Synthwave, Cyberpunk, OLED
 Black, High Contrast and more — switched live from the **Themes** row in the sidebar. Want glass? Any theme can
 be [made see-through](#make-your-own-theme).
 
@@ -49,7 +49,8 @@ be [made see-through](#make-your-own-theme).
 4. Click **Themes** in Apple Music's sidebar and pick a theme.
 
 Run `overtone.exe` again each time you open Apple Music. To turn it off, use **Turn off Overtone** in the
-Settings tab. Your themes and settings live in `Documents\Overtone`.
+Settings tab. Your themes and settings live in `Documents\Overtone`. Updates refresh the built-in themes but
+leave the ones you've edited alone.
 
 Windows SmartScreen may warn about the download because it isn't code-signed; the full source is here.
 
@@ -73,7 +74,7 @@ Windows SmartScreen may warn about the download because it isn't code-signed; th
 - **Music visualizer** (off by default): a small floating window that stays on top; drag it anywhere or resize it.
   Six styles (bars, falling peaks, mirror, LED blocks, wave, circle) and eight color sets, including your theme's
   color and the album cover's. It listens only to Apple Music, on your PC, and records nothing.
-- **Animated artwork** (off by default): the album cover moving behind the lyrics and Playing Next.
+- **Moving colors** (off by default): your theme's colors drifting slowly behind the lyrics and Playing Next.
 - **This song menu** in the player bar: add it to your library, download it, or save its synced lyrics as a `.lrc` file.
 - **Playback problems explained**: when a song is stuck, Overtone says why and offers to skip it.
 - **Playback settings and quick toggles**: Apple Music's own streaming quality, Dolby Atmos, crossfade length, Sound
@@ -108,7 +109,8 @@ Grid#PageRoot { Background: artwork(0.6); }      /* the playing song's cover */
 the window see-through and frosted. `artwork(opacity)` tints it with the playing cover.
 
 **Values:** `#AARRGGBB` colours, `transparent`, `linear(angle, c1, c2, ...)`, `radial(c1, c2, ...)`,
-`acrylic(...)`, `artwork(opacity)`, and anything XAML accepts for the property (`12` corner radius,
+`mesh(#base, #light x y width height, ...)` (soft lights over a background, in percent; more than one base colour
+blends top to bottom), `acrylic(...)`, `artwork(opacity)`, and anything XAML accepts for the property (`12` corner radius,
 `0,0,1,0` thickness, font names...). Later rules win.
 
 **Useful elements:** `Grid#PageRoot` (window), `SplitView#RootSplitView > Grid > Grid#PaneRoot` (sidebar),
@@ -138,7 +140,7 @@ Music installed.
 ```powershell
 .\build.ps1                          # build -> build\Release
 .\build.ps1 -Run                     # build, then attach
-.\build.ps1 -Package -Version 0.2.5  # build and zip a release into dist\
+.\build.ps1 -Package -Version 0.2.6  # build and zip a release into dist\
 ```
 
 The WinUI and Apple Music API headers are generated from your installed Apple Music, once per version.

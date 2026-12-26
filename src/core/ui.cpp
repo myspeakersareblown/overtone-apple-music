@@ -104,6 +104,7 @@ struct UiState {
     wf::IInspectable navTapped{nullptr};  // our Tapped handler on the sidebar, to remove it again
     int64_t frameVisibilityToken = 0;
     bool pageOpen = false, syncing = false;
+    winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer pageTimer{nullptr};  // frees the closed page
     // Theme cards are built as they scroll into view and kept between visits.
     struct CardSlot {
         std::wstring name;
@@ -281,6 +282,54 @@ std::wstring BrushText(const muxm::Brush& b) {
 
 // ---------------------------------------------------------------- brushes from theme values
 
+// mesh(#base, ..., #light x y width height, ...): several soft lights over a base that runs from top to bottom.
+// Places and sizes are percent of the area. Painted once into a small picture that the GPU stretches smoothly.
+muxm::Brush MeshBrush(const std::vector<std::wstring>& args) {
+    struct Light { Color c; float x, y, w, h; };
+    std::vector<Color> base;
+    std::vector<Light> lights;
+    for (auto const& arg : args) {
+        std::wistringstream in(arg);
+        std::wstring name;
+        Light l{{}, 50, 50, 50, 0};
+        in >> name;
+        if (!ParseColor(name, l.c)) return nullptr;
+        if (!(in >> l.x)) { base.push_back(l.c); continue; }
+        if (!(in >> l.y >> l.w) || l.w <= 0) return nullptr;
+        if (!(in >> l.h) || l.h <= 0) l.h = l.w;
+        lights.push_back(l);
+    }
+    if (base.empty()) return nullptr;
+    constexpr int kWidth = 240, kHeight = 150;
+    muxm::Imaging::WriteableBitmap picture(kWidth, kHeight);
+    uint8_t* out = picture.PixelBuffer().data();
+    uint32_t noise = 1;
+    for (int y = 0; y < kHeight; ++y)
+        for (int x = 0; x < kWidth; ++x, out += 4) {
+            const float px = 100.0f * x / (kWidth - 1), py = 100.0f * y / (kHeight - 1);
+            const float at = py / 100 * float(base.size() - 1);
+            const size_t i = (std::min)(size_t(at), base.size() - 1), next = (std::min)(i + 1, base.size() - 1);
+            const float t = at - float(i);
+            float r = base[i].R + (base[next].R - base[i].R) * t, g = base[i].G + (base[next].G - base[i].G) * t,
+                  b = base[i].B + (base[next].B - base[i].B) * t;
+            for (auto const& l : lights) {
+                const float dx = (px - l.x) / l.w, dy = (py - l.y) / l.h, reach = dx * dx + dy * dy;
+                if (reach >= 1) continue;
+                const float a = (1 - reach) * (1 - reach) * l.c.A / 255;
+                r += (l.c.R - r) * a, g += (l.c.G - g) * a, b += (l.c.B - b) * a;
+            }
+            noise = noise * 1664525 + 1013904223;
+            const float grain = float(noise >> 24) / 256;  // rounds up or down at random, so dark blends show no bands
+            out[0] = BYTE((std::min)(b + grain, 255.0f)), out[1] = BYTE((std::min)(g + grain, 255.0f));
+            out[2] = BYTE((std::min)(r + grain, 255.0f)), out[3] = 255;
+        }
+    picture.Invalidate();
+    muxm::ImageBrush brush;
+    brush.ImageSource(picture);
+    brush.Stretch(muxm::Stretch::Fill);
+    return brush;
+}
+
 muxm::Brush BrushFrom(const std::wstring& raw) {
     const std::wstring expr = Trim(raw);
     Color c{};
@@ -290,6 +339,7 @@ muxm::Brush BrushFrom(const std::wstring& raw) {
     const std::wstring fn = Lower(Trim(std::wstring_view(expr).substr(0, open)));
     const auto args = SplitArgs(std::wstring_view(expr).substr(open + 1, close - open - 1));
 
+    if (fn == L"mesh") return MeshBrush(args);
     if (fn == L"acrylic") {  // acrylic(tint, tintOpacity, luminosityOpacity, fallback)
         if (args.empty() || !ParseColor(args[0], c)) return nullptr;
         muxm::AcrylicBrush b;
@@ -537,6 +587,7 @@ void RestoreLocal(mux::DependencyObject const& o, mux::DependencyProperty const&
 // ---------------------------------------------------------------- Themes page
 
 void HidePage(UiState& s);
+void EjectPage(UiState& s);
 
 // The Equalizer tab: a mixing-desk panel, one fader for the preamp and one per band, with the curve behind them.
 constexpr double kEqHeight = 220, kEqKnob = 14;  // the faders' height and their knob's
@@ -772,7 +823,7 @@ std::wstring PageXaml() {
            L"</StackPanel>"
            L"<TextBlock FontSize=\"13\" Opacity=\"0.65\" Margin=\"0,6,0,0\" Text=\"The sleep timer fades the music out over its last 30 seconds.\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
-           L"<ToggleSwitch x:Name=\"OvertoneArt\" Header=\"Animated artwork: the album cover moving behind the lyrics and Playing Next\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneArt\" Header=\"Moving colors: your theme's colors drifting behind the lyrics and Playing Next\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneDiscord\" Header=\"Discord status: show the song you're playing in Discord\"/>"
            L"<ToggleSwitch x:Name=\"OvertonePreview\" Header=\"Preview mode: hide your account and fake the playlist names, for screenshots\"/>"
            + VisualizerXaml() + SoundXaml() +
@@ -1317,7 +1368,7 @@ void InjectPage(UiState& s) {
         });
     if (auto art = Named<muxc::ToggleSwitch>(page, L"OvertoneArt"))
         art.Toggled([](wf::IInspectable const& sender, auto&&) {
-            if (!State().syncing) ot::song::SetArtBackground(sender.as<muxc::ToggleSwitch>().IsOn());
+            if (!State().syncing) ot::song::SetMovingColors(sender.as<muxc::ToggleSwitch>().IsOn());
         });
     WireEq(page);
     WireQuick(page);
@@ -1365,6 +1416,7 @@ void InjectPage(UiState& s) {
 }
 
 void ShowPage(UiState& s) {
+    if (s.pageTimer) s.pageTimer.Stop();
     if (!s.page) InjectPage(s);
     if (!s.page || s.pageOpen) return;
     MatchTitle(s);  // before hiding the frame: it needs Apple's page laid out
@@ -1395,7 +1447,7 @@ void ShowPage(UiState& s) {
     };
     pickTag(L"OvertoneVizStyle", ot::vizview::Style());
     pickTag(L"OvertoneVizColors", ot::vizview::Colors());
-    if (auto art = Named<muxc::ToggleSwitch>(s.page, L"OvertoneArt")) art.IsOn(ot::song::ArtBackground());
+    if (auto art = Named<muxc::ToggleSwitch>(s.page, L"OvertoneArt")) art.IsOn(ot::song::MovingColors());
     SyncEq(s, true);
     SyncQuick(s);
     if (auto discord = Named<muxc::ToggleSwitch>(s.page, L"OvertoneDiscord")) discord.IsOn(ot::extras::Discord());
@@ -1439,10 +1491,26 @@ void HidePage(UiState& s) {
     s.unhighlightedItem = nullptr;
     s.frameLocal = s.indicatorLocal = nullptr;
     SetRowVisual(s);
+    if (!s.pageTimer) {  // the page is about 1000 elements: free it when it stays closed
+        s.pageTimer = winrt::Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread().CreateTimer();
+        s.pageTimer.IsRepeating(false);
+        s.pageTimer.Interval(std::chrono::seconds(30));
+        s.pageTimer.Tick([](auto&&, auto&&) {
+            try {
+                auto& st = State();
+                if (!st.nav || !st.page || st.pageOpen) return;
+                EjectPage(st);
+                Write(L"Themes page freed");
+            } catch (...) {
+            }
+        });
+    }
+    s.pageTimer.Start();
 }
 
 void EjectPage(UiState& s) {
     HidePage(s);
+    if (s.pageTimer) s.pageTimer.Stop();
     if (s.frame && s.navigatedToken) s.frame.Navigated(s.navigatedToken);
     if (s.nav && s.invokedToken) s.nav.ItemInvoked(s.invokedToken);
     if (s.nav && s.selectionToken) s.nav.SelectionChanged(s.selectionToken);
@@ -1732,7 +1800,7 @@ muxm::AcrylicBrush MakeArtworkAcrylic(UiState& s, const std::wstring& expr) {
     return brush;
 }
 
-void StopArtwork(UiState& s) {  // on detach, when the engine also drops its cached values
+void StopArtwork(UiState& s) {  // on detach or a theme change, when the engine also drops its cached values
     if (s.artTimer) s.artTimer.Stop();
     s.artBrushes.clear();
     s.artTints.clear();
@@ -1818,7 +1886,7 @@ void SongChanged() {
 bool IsFunctionValue(const std::wstring& value) {
     std::wstring v = Lower(Trim(value));
     return v.rfind(L"acrylic(", 0) == 0 || v.rfind(L"linear(", 0) == 0 || v.rfind(L"radial(", 0) == 0 ||
-           v.rfind(L"artwork(", 0) == 0;
+           v.rfind(L"mesh(", 0) == 0 || v.rfind(L"artwork(", 0) == 0;
 }
 
 bool MakeFunctionValue(const std::wstring& expr, InstanceHandle& out, ::IInspectable** keepAlive) {
@@ -1867,6 +1935,8 @@ bool OnElement(InstanceHandle h, const std::wstring& type, const std::wstring& n
                 Write(L"backdrop: a window without a handle is left alone");
                 return false;
             }
+            // let go of windows that have closed, or they would stay in memory until the next theme change
+            s.sources.erase(std::remove_if(s.sources.begin(), s.sources.end(), [](auto& old) { return !IsWindow(old.window); }), s.sources.end());
             s.sources.push_back(std::move(x));
             return true;
         }
@@ -1888,6 +1958,7 @@ void OnElementRemoved(InstanceHandle h) {
         // The sidebar went away, normally because Apple Music is closing. Only forget our pieces: editing a UI that
         // is being torn down hung Apple Music's shutdown.
         if (s.artTimer) s.artTimer.Stop();  // nothing left to refresh
+        if (s.pageTimer) s.pageTimer.Stop();
         s.nav = nullptr;
         s.navHandle = 0;
         s.row = s.rowPlate = nullptr;
@@ -1994,10 +2065,13 @@ void ApplyTheme(const Theme& theme) {
         Color accent{255, 250, 45, 72};
         ParseColor(theme.Var(L"accent"), accent);
         ot::vizview::SetTheme(accent, theme.Var(L"pane").empty() && theme.Var(L"bg").empty() ? nullptr : VarBrush(theme, {L"pane", L"bg"}, L"#FF262626"));
+        Color second = accent;
+        ParseColor(theme.Var(L"icon"), second);
+        ot::song::SetTheme(accent, second);
         PlaceRow(s);
         if (s.pageOpen) FillCards(s);
         if (s.nav) ot::player::Attach(s.nav, theme.Var(L"accent"));
-        if (s.artTimer) {  // brushes stay cached by the engine, so only pause or resume their refresh
+        if (s.artTimer) {
             if (UsesArtwork(theme)) {
                 s.artTimer.Start();
                 RefreshArtwork(s, true);
@@ -2022,6 +2096,8 @@ void OpenThemesPage() {
     } catch (...) {
     }
 }
+
+void StopArtwork() { ::StopArtwork(State()); }
 
 void Eject() {
     auto& s = State();

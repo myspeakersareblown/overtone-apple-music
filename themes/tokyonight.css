@@ -13,16 +13,16 @@
 @preview: #FF1A1B26 #FF292E42 #FFBB9AF7;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF1A1B26, #FF252435);   /* bg */
-@pane:    #FF16161E;   /* bg_dark */
-@bar:     #FF16161E;   /* bg_dark */
-@card:    #FF292E42;   /* bg_highlight */
+@bg:      mesh(#FF1A1B26, #FF252435, #1FBB9AF7 86 4 52 48, #1C7AA2F7 6 58 50 58, #127DCFFF 56 114 62 40);   /* bg */
+@pane:    mesh(#FF191921, #FF13131A, #2C7AA2F7 20 -4 120 30, #2CBB9AF7 90 104 120 36);   /* bg_dark */
+@bar:     linear(180, #FF23232A, #FF13131A);   /* bg_dark */
+@card:    linear(180, #FF383D4F, #FF262A3D);   /* bg_highlight */
 @text:    #FFC0CAF5;   /* fg */
-@subtext: #FF737AA2;   /* dark5 */
+@subtext: #FF9DA2BE;   /* dark5 */
 @icon:    #FF7AA2F7;   /* blue */
 @accent:  #FFBB9AF7;   /* magenta */
-@edge:    #FF3B4261;   /* borders on the now-playing display and search box */
-@hairline: #FF292E42;  /* pane separators, player bar outline: bg_highlight */
+@edge:    linear(180, #70D3BDFA, #1ABB9AF7);   /* borders on the now-playing display and search box */
+@hairline:linear(180, #48D3BDFA, #14BB9AF7);  /* pane separators, player bar outline: bg_highlight */
 @heading: #FFC0CAF5;   /* fg */
 @alt:     #FF7DCFFF;   /* cyan: right-side player buttons */
 

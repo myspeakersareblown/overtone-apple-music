@@ -40,6 +40,7 @@ void OnElementRemoved(InstanceHandle h);
 void ApplyTheme(const Theme& theme);
 
 // Undo everything the UI layer did on this thread: remove the button, restore the backdrop.
+void StopArtwork();  // drops the artwork() brushes and their covers
 void Eject();
 
 // Open the Themes page (no-op on threads without Apple Music's sidebar).

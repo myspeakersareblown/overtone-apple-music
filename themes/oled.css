@@ -14,14 +14,14 @@
 @bg:       #FF000000;   /* window and page background */
 @pane:     #FF000000;   /* sidebar, lyrics/queue pane */
 @bar:      #FF000000;   /* top player bar */
-@card:     #FF0E0E0E;   /* now-playing display, search box */
+@card:    linear(180, #FF1C1C1E, #FF0E0E10);   /* now-playing display, search box */
 @text:     #FFFFFFFF;   /* primary text */
 @subtext:  #FF8E8E93;   /* secondary text */
 @icon:     #FFFFFFFF;   /* sidebar icons, Themes row icon */
 @accent:   #FFFA2D48;   /* selection bar, app name */
-@edge:     #26FFFFFF;   /* borders on the display and search box */
+@edge:    linear(180, #70FC7688, #1AFA2D48);   /* borders on the display and search box */
 @heading:  #FFFFFFFF;   /* page and card titles */
-@hairline: #1AFFFFFF;   /* pane separators, player bar outline */
+@hairline:linear(180, #48FC7688, #14FA2D48);   /* pane separators, player bar outline */
 
 /* ---- text (first, so the named rules below win) ---- */
 TextBlock                   { Foreground: @text; }

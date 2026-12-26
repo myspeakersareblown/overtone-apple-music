@@ -12,16 +12,16 @@
 @preview: #FF0B0B0D #FF17181C #FFFCEE0A;
 
 /* ---- palette (the Themes page preview reads these names) ---- */
-@bg:      linear(160, #FF0B0B0D, #FF1C1B0D);                         /* window and page background */
-@pane:    #FF0F1012;                         /* sidebar, lyrics/queue pane */
-@bar:     #FF131418;                         /* top player bar */
-@card:    linear(90, #FF1D1C10, #FF17181C);  /* now-playing display, search box */
+@bg:      mesh(#FF08080D, #FF0D0A14, #4AFCEE0A 102 -4 44 42, #4A00F0FF -4 100 56 52, #44FF2A6D 74 88 46 46);                         /* window and page background */
+@pane:    mesh(#FF131416, #FF0D0E10, #4000F0FF 20 -4 120 30, #40FCEE0A 90 104 120 36);                         /* sidebar, lyrics/queue pane */
+@bar:     linear(180, #FF26251A, #FF16150B);                         /* top player bar */
+@card:    linear(180, #FF34331E, #FF22210C);  /* now-playing display, search box */
 @text:    #FFF2F2E6;                         /* primary text */
-@subtext: #FFA3A394;                         /* secondary text */
+@subtext: #FFAEAEA1;                         /* secondary text */
 @icon:    #FF00F0FF;                         /* sidebar icons, Themes row icon */
 @accent:  #FFFCEE0A;                         /* selection bar, app name */
-@edge:    #73FCEE0A;                         /* borders on the now-playing display and search box */
-@hairline: #33FCEE0A;                        /* pane separators, player bar outline */
+@edge:    linear(180, #70FDF460, #1AFCEE0A);                         /* borders on the now-playing display and search box */
+@hairline:linear(180, #48FDF460, #14FCEE0A);                        /* pane separators, player bar outline */
 @heading: #FFFCEE0A;                         /* page and card titles: neon yellow */
 
 /* ---- text (first, so the named rules below win) ---- */
