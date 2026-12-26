@@ -70,7 +70,7 @@ Windows SmartScreen may warn about the download because it isn't code-signed; th
   Covers are looked up by song and artist in Apple's public iTunes Search.
 - **Equalizer**: a full 10-band equalizer with a preamp, live curve, bypass and your own saved presets. Start from
   Super Bass, V-Shape, Warm or Vocal Boost, or let it match each song's genre.
-- **Music visualizer** (off by default): in the player bar, in its own floating window that stays on top, or both.
+- **Music visualizer** (off by default): a small floating window that stays on top; drag it anywhere or resize it.
   Six styles (bars, falling peaks, mirror, LED blocks, wave, circle) and eight color sets, including your theme's
   color and the album cover's. It listens only to Apple Music, on your PC, and records nothing.
 - **Animated artwork** (off by default): the album cover moving behind the lyrics and Playing Next.
@@ -138,7 +138,7 @@ Music installed.
 ```powershell
 .\build.ps1                          # build -> build\Release
 .\build.ps1 -Run                     # build, then attach
-.\build.ps1 -Package -Version 0.2.4  # build and zip a release into dist\
+.\build.ps1 -Package -Version 0.2.5  # build and zip a release into dist\
 ```
 
 The WinUI and Apple Music API headers are generated from your installed Apple Music, once per version.

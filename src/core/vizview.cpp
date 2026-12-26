@@ -19,7 +19,7 @@ using ot::vizlook::Rgb;
 
 namespace {
 
-struct View {  // one place it is drawn
+struct View {
     mux::FrameworkElement host{nullptr};
     muco::ContainerVisual shapes{nullptr};
     std::vector<muco::SpriteVisual> sprites;
@@ -31,8 +31,7 @@ struct View {  // one place it is drawn
 
 struct State {
     mux::FrameworkElement anchor{nullptr};
-    muxc::Grid transport{nullptr};
-    View bar, floating;
+    View floating;
     mux::Window window{nullptr};
     winrt::Windows::Graphics::RectInt32 place{};
     mud::DispatcherQueueTimer timer{nullptr}, albumTimer{nullptr}, openTimer{nullptr}, safeTimer{nullptr};
@@ -113,10 +112,7 @@ bool Seen(const View& v) {
 }
 
 void Redraw() {  // a new style or new colours show even while nothing plays
-    Guard(L"visualizer", [] {
-        Draw(g.bar);
-        Draw(g.floating);
-    });
+    Guard(L"visualizer", [] { Draw(g.floating); });
 }
 
 void Tick() {
@@ -129,15 +125,13 @@ void Tick() {
         moving = moving || g.peaks[i] > 0.004f;
     }
     if (moving) g.turn = std::fmod(g.turn + 0.0012f, 1.0f);
-    const bool bar = Seen(g.bar), floating = Seen(g.floating);
-    if (bar) Draw(g.bar);
-    if (floating) Draw(g.floating);
-    g.timer.Interval(std::chrono::milliseconds(moving && (bar || floating) ? 16 : 250));  // idle while paused or minimized
+    const bool seen = Seen(g.floating);
+    if (seen) Draw(g.floating);
+    g.timer.Interval(std::chrono::milliseconds(moving && seen ? 16 : 250));  // idle while paused or minimized
 }
 
-void Run() {  // listens and draws only while something shows it
-    const bool want = g.bar.host || g.floating.host;
-    if (!want) {
+void Run() {  // listens and draws only while the window is open
+    if (!g.floating.host) {
         if (g.timer) g.timer.Stop();
         ot::viz::Stop();
         g.shown = g.peaks = {};
@@ -152,38 +146,11 @@ void Run() {  // listens and draws only while something shows it
     ot::viz::Start();
 }
 
-void Fill(View& v, const mux::FrameworkElement& host, float opacity) {
+void Fill(View& v, const mux::FrameworkElement& host) {
     v.host = host;
     v.shapes = mux::Hosting::ElementCompositionPreview::GetElementVisual(host).Compositor().CreateContainerVisual();
-    v.shapes.Opacity(opacity);
     mux::Hosting::ElementCompositionPreview::SetElementChildVisual(host, v.shapes);
     host.SizeChanged([](auto&&, auto&&) { Redraw(); });
-}
-
-void CloseBar() {
-    Guard(L"visualizer", [] {
-        uint32_t index = 0;
-        if (g.transport && g.bar.host && g.transport.Children().IndexOf(g.bar.host, index)) g.transport.Children().RemoveAt(index);
-    });
-    g.bar = {};
-    g.transport = nullptr;
-}
-
-void OpenBar() {
-    if (g.bar.host || !g.anchor) return;
-    muxc::Grid bar{nullptr};
-    for (mux::DependencyObject at = g.anchor; at && !bar; at = muxm::VisualTreeHelper::GetParent(at))
-        if (auto grid = at.try_as<muxc::Grid>(); grid && grid.Name() == L"TransportBar") bar = grid;
-    if (!bar) return Write(L"visualizer: no player bar found");
-    muxc::Border host;
-    host.IsHitTestVisible(false);
-    muxc::Grid::SetColumnSpan(host, 16);
-    muxc::Grid::SetRowSpan(host, 16);
-    bar.Children().InsertAt(0, host);  // first: behind the controls
-    g.transport = bar;
-    g.bar = {};
-    g.bar.padX = 14;  // clear of the rounded ends
-    Fill(g.bar, host, 0.4f);
 }
 
 // ---------------------------------------------------------------- the window
@@ -258,7 +225,7 @@ void OpenFloating() {
     g.floating.padX = 16;
     g.floating.padY = 14;
     g.floating.least = 2;  // a thin line in silence, so the window never looks broken
-    Fill(g.floating, host, 1.0f);
+    Fill(g.floating, host);
     g.window = window;
     app.Show(false);  // without taking the focus
     Write(L"visualizer window shown at %d,%d, %dx%d", at.X, at.Y, at.Width, at.Height);
@@ -298,7 +265,7 @@ winrt::fire_and_forget ReadAlbum() {
 }
 
 void QueueAlbum() {
-    if (g.colors != L"album" || (!g.bar.host && !g.floating.host)) return;
+    if (g.colors != L"album" || !g.floating.host) return;
     if (!g.albumTimer) {  // Apple loads the new cover a moment after the song changes
         g.albumTimer = Once(1200, [] { ReadAlbum(); });
     }
@@ -319,7 +286,6 @@ void Attach(const mux::FrameworkElement& inBar) {
     g.anchor = inBar;
     if (const auto tag = ot::core::IniValue(L"visualizer-style", L"bars"); Known(vizlook::kStyles, tag)) g.style = tag;
     if (const auto tag = ot::core::IniValue(L"visualizer-colors", L"theme"); Known(vizlook::kColors, tag)) g.colors = tag;
-    if (ot::core::IniValue(L"visualizer", L"0") == L"1") SetBar(true);
     if (ot::core::IniValue(L"visualizer-window", L"0") == L"1") {  // once Apple Music's own window is up
         g.openTimer = Once(5000, [] { ot::vizview::SetFloating(true); });
         g.openTimer.Start();
@@ -333,7 +299,6 @@ void Detach() {
         g.safeTimer.Stop();
         ot::core::SetIniValue(L"visualizer-window", L"1");
     }
-    CloseBar();
     CloseFloating();
     Guard(L"visualizer", Run);
     if (g.albumTimer) g.albumTimer.Stop();
@@ -355,17 +320,6 @@ void SetTheme(Color accent, const muxm::Brush& background) {
             root.Background(g.background ? g.background : muxm::SolidColorBrush(Color{0, 0, 0, 0}));
     });
     Redraw();
-}
-
-bool Bar() { return g.bar.host != nullptr; }
-
-void SetBar(bool on) {
-    Guard(L"visualizer", on ? OpenBar : CloseBar);
-    if (on && !g.bar.shapes) CloseBar();  // it failed half-way
-    Guard(L"visualizer", Run);
-    ot::core::SetIniValue(L"visualizer", on ? L"1" : L"0");
-    SongChanged();
-    Write(L"visualizer in the player bar %s", Bar() ? L"on" : L"off");
 }
 
 bool Floating() { return g.window != nullptr; }

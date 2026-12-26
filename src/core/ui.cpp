@@ -700,8 +700,7 @@ std::wstring VisualizerXaml() {
            L"<ComboBox x:Name=\"OvertoneVizStyle\" Header=\"Style\" MinWidth=\"210\">" + items(ot::vizlook::kStyles) +
            L"</ComboBox><ComboBox x:Name=\"OvertoneVizColors\" Header=\"Colors\" MinWidth=\"190\">" + items(ot::vizlook::kColors) +
            L"</ComboBox></StackPanel>"
-           L"<ToggleSwitch x:Name=\"OvertoneVizWindow\" Header=\"Floating visualizer: its own window that stays on top. Drag it anywhere, or resize it by its edges\" Margin=\"0,8,0,0\"/>"
-           L"<ToggleSwitch x:Name=\"OvertoneVisualizer\" Header=\"In the player bar, behind the buttons (Circle shows as Mirror there)\"/>";
+           L"<ToggleSwitch x:Name=\"OvertoneVizWindow\" Header=\"Floating visualizer: its own window that stays on top. Drag it anywhere, or resize it by its edges\" Margin=\"0,8,0,0\"/>";
 }
 
 std::wstring SoundXaml() {
@@ -1304,10 +1303,6 @@ void InjectPage(UiState& s) {
         lyrics.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetFloatingLyrics(sender.as<muxc::ToggleSwitch>().IsOn());
         });
-    if (auto visualizer = Named<muxc::ToggleSwitch>(page, L"OvertoneVisualizer"))
-        visualizer.Toggled([](wf::IInspectable const& sender, auto&&) {
-            if (!State().syncing) ot::vizview::SetBar(sender.as<muxc::ToggleSwitch>().IsOn());
-        });
     if (auto window = Named<muxc::ToggleSwitch>(page, L"OvertoneVizWindow"))
         window.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::vizview::SetFloating(sender.as<muxc::ToggleSwitch>().IsOn());
@@ -1392,7 +1387,6 @@ void ShowPage(UiState& s) {
     pick(L"OvertoneSpeed", ot::player::Speed());
     pick(L"OvertoneEvery", ot::player::SmartEvery());
     if (auto lyrics = Named<muxc::ToggleSwitch>(s.page, L"OvertoneLyrics")) lyrics.IsOn(ot::extras::FloatingLyrics());
-    if (auto visualizer = Named<muxc::ToggleSwitch>(s.page, L"OvertoneVisualizer")) visualizer.IsOn(ot::vizview::Bar());
     if (auto window = Named<muxc::ToggleSwitch>(s.page, L"OvertoneVizWindow")) window.IsOn(ot::vizview::Floating());
     auto pickTag = [&](const wchar_t* name, const std::wstring& tag) {
         if (auto combo = Named<muxc::ComboBox>(s.page, name))

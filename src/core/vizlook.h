@@ -60,7 +60,7 @@ inline std::vector<Piece> Shapes(std::wstring_view style, const viz::Bars& v, co
     constexpr int n = viz::kBars;
     std::vector<Piece> out;
     if (width <= 0 || height <= 0) return out;
-    if (style == L"circle" && height < 100) style = L"mirror";  // no room for a circle in the player bar
+    if (style == L"circle" && height < 100) style = L"mirror";  // no room for a circle in a very low window
     const float slot = width / n;
     auto tall = [&](float value, float full) { return (std::max)(least, full * value); };
     if (style == L"circle") {
