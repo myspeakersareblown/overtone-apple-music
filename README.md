@@ -48,9 +48,12 @@ be [made see-through](#make-your-own-theme).
 3. Run `overtone.exe`. It opens Apple Music if needed.
 4. Click **Themes** in Apple Music's sidebar and pick a theme.
 
-Run `overtone.exe` again each time you open Apple Music. To turn it off, use **Turn off Overtone** in the
-Settings tab. Your themes and settings live in `Documents\Overtone`. Updates refresh the built-in themes but
-leave the ones you've edited alone.
+To skip running it every time, turn on **Start with Apple Music** in Overtone's Settings: a tiny helper then starts
+with Windows and loads Overtone whenever you open Apple Music.
+
+To update, close Apple Music and run the new `overtone.exe` once. To turn Overtone off, use **Turn off Overtone** in
+the Settings tab (and switch off **Start with Apple Music**, which also removes the helper from startup). Your themes
+and settings live in `Documents\Overtone`. Updates refresh the built-in themes but leave the ones you've edited alone.
 
 Windows SmartScreen may warn about the download because it isn't code-signed; the full source is here.
 
@@ -140,7 +143,7 @@ Music installed.
 ```powershell
 .\build.ps1                          # build -> build\Release
 .\build.ps1 -Run                     # build, then attach
-.\build.ps1 -Package -Version 0.2.6  # build and zip a release into dist\
+.\build.ps1 -Package -Version 1.0.0  # build and zip a release into dist\
 ```
 
 The WinUI and Apple Music API headers are generated from your installed Apple Music, once per version.

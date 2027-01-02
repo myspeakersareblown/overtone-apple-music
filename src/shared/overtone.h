@@ -1,6 +1,7 @@
 // Overtone: shared constants between the CLI (overtone.exe) and the core (overtone_core.dll).
 #pragma once
 #include <windows.h>
+#include <shellapi.h>
 #include <string>
 
 namespace ot {
@@ -27,6 +28,24 @@ inline constexpr wchar_t kEvtSmartShuffle[] = L"smartshuffle";  // toggle Smart 
 
 inline std::wstring EventName(DWORD pid, const wchar_t* what) {
     return L"Local\\Overtone." + std::to_wstring(pid) + L"." + what;
+}
+
+// The background helper ("Start with Apple Music", overtone.ini auto-start=1).
+inline constexpr wchar_t kHelperMutex[] = L"Local\\Overtone.helper";     // held while it runs
+inline constexpr wchar_t kHelperStop[] = L"Local\\Overtone.helper.stop";  // makes it exit
+
+// Started through Explorer: a program started from inside Apple Music would share its private registry, and the
+// helper's sign-in entry would never reach Windows.
+inline void StartHelper(const std::wstring& dataDir) {
+    const std::wstring exe = L"\"" + dataDir + L"\\helper\\overtone-helper.exe\"";
+    ShellExecuteW(nullptr, nullptr, L"explorer.exe", exe.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+inline void StopHelper() {
+    if (HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, kHelperStop)) {
+        SetEvent(e);
+        CloseHandle(e);
+    }
 }
 
 }  // namespace ot

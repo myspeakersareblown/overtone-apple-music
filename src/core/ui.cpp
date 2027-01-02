@@ -825,6 +825,7 @@ std::wstring PageXaml() {
            L"<ToggleSwitch x:Name=\"OvertoneLyrics\" Header=\"Floating lyrics: the line being sung, in a small window that stays on top\" Margin=\"0,12,0,0\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneArt\" Header=\"Moving colors: your theme's colors drifting behind the lyrics and Playing Next\"/>"
            L"<ToggleSwitch x:Name=\"OvertoneDiscord\" Header=\"Discord status: show the song you're playing in Discord\"/>"
+           L"<ToggleSwitch x:Name=\"OvertoneAutoStart\" Header=\"Start with Apple Music: load Overtone by itself whenever you open Apple Music\"/>"
            L"<ToggleSwitch x:Name=\"OvertonePreview\" Header=\"Preview mode: hide your account and fake the playlist names, for screenshots\"/>"
            + VisualizerXaml() + SoundXaml() +
            L"<TextBlock Text=\"Quick toggles\" FontSize=\"20\" FontWeight=\"SemiBold\" Margin=\"0,26,0,0\"/>"
@@ -1376,6 +1377,10 @@ void InjectPage(UiState& s) {
         discord.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::extras::SetDiscord(sender.as<muxc::ToggleSwitch>().IsOn());
         });
+    if (auto autoStart = Named<muxc::ToggleSwitch>(page, L"OvertoneAutoStart"))
+        autoStart.Toggled([](wf::IInspectable const& sender, auto&&) {
+            if (!State().syncing) ot::core::SetAutoStart(sender.as<muxc::ToggleSwitch>().IsOn());
+        });
     if (auto preview = Named<muxc::ToggleSwitch>(page, L"OvertonePreview"))
         preview.Toggled([](wf::IInspectable const& sender, auto&&) {
             if (!State().syncing) ot::core::SetPreview(sender.as<muxc::ToggleSwitch>().IsOn());
@@ -1451,6 +1456,7 @@ void ShowPage(UiState& s) {
     SyncEq(s, true);
     SyncQuick(s);
     if (auto discord = Named<muxc::ToggleSwitch>(s.page, L"OvertoneDiscord")) discord.IsOn(ot::extras::Discord());
+    if (auto autoStart = Named<muxc::ToggleSwitch>(s.page, L"OvertoneAutoStart")) autoStart.IsOn(ot::core::AutoStart());
     if (auto preview = Named<muxc::ToggleSwitch>(s.page, L"OvertonePreview")) preview.IsOn(ot::core::Preview());
     s.syncing = false;
     s.frameLocal = s.frame.ReadLocalValue(mux::UIElement::VisibilityProperty());
@@ -1943,6 +1949,17 @@ bool OnElement(InstanceHandle h, const std::wstring& type, const std::wstring& n
     } catch (...) {
     }
     return false;
+}
+
+bool LostItsRow(IInspectable* element) {
+    try {
+        wf::IInspectable o{nullptr};
+        winrt::copy_from_abi(o, element);
+        if (!o.try_as<muxcp::ListViewItemPresenter>() && !o.try_as<muxcp::GridViewItemPresenter>()) return false;
+        return !muxm::VisualTreeHelper::GetParent(o.as<mux::DependencyObject>());
+    } catch (...) {
+        return true;
+    }
 }
 
 void OnElementRemoved(InstanceHandle h) {

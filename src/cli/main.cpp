@@ -98,14 +98,17 @@ std::string ToUtf8(const std::wstring& s) {
     return out;
 }
 
-std::wstring ReadThemeName(const fs::path& data) {
+std::wstring ReadSetting(const fs::path& data, const std::string& key, const wchar_t* fallback) {
     std::ifstream f(data / L"overtone.ini");
     for (std::string line; std::getline(f, line);) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("theme=", 0) == 0) return FromUtf8(line.substr(6));
+        if (line.rfind(key + "=", 0) == 0) return FromUtf8(line.substr(key.size() + 1));
     }
-    return L"midnight";
+    return fallback;
 }
+
+std::wstring ReadThemeName(const fs::path& data) { return ReadSetting(data, "theme", L"midnight"); }
+bool AutoStart(const fs::path& data) { return ReadSetting(data, "auto-start", L"0") == L"1"; }
 
 // A process that has exited but is still being torn down (a thread stuck in the kernel) stays listed.
 bool IsAlive(DWORD pid) {
@@ -241,6 +244,13 @@ int CmdAttach(const fs::path& data) {
         if (DWORD shown = FindAppleMusic(); shown && HasVisibleWindow(shown)) pid = shown;
     }
 
+    // overtone.exe and the background helper may both notice a fresh Apple Music: one at a time.
+    struct Turn {
+        HANDLE m = CreateMutexW(nullptr, FALSE, L"Local\\Overtone.attach");
+        Turn() { WaitForSingleObject(m, 60000); }
+        ~Turn() { ReleaseMutex(m); CloseHandle(m); }
+    } turn;
+
     if (IsAttached(pid)) {
         Signal(pid, ot::kEvtReload);
         wprintf(L"Already attached to Apple Music (pid %lu). Theme reloaded.\n", pid);
@@ -310,8 +320,103 @@ int CmdAttach(const fs::path& data) {
     return 0;
 }
 
+#ifdef OT_HELPER
+// ---- overtone-helper.exe: sleeps until Apple Music comes to the front, then attaches ----
+DWORD g_front = 0;
+
+void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND w, LONG, LONG, DWORD, DWORD) { GetWindowThreadProcessId(w, &g_front); }
+
+bool IsAppleMusic(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return false;
+    wchar_t path[1024];
+    DWORD n = ARRAYSIZE(path);
+    const bool yes = QueryFullProcessImageNameW(h, 0, path, &n) && _wcsicmp(fs::path(path).filename().c_str(), ot::kAppleMusicExe) == 0;
+    CloseHandle(h);
+    return yes;
+}
+
+// The process ended with an exception less than a minute after `since`.
+bool CrashedEarly(HANDLE proc, const FILETIME& since) {
+    DWORD code = 0;
+    FILETIME made, ended, k, u;
+    if (WaitForSingleObject(proc, 0) != WAIT_OBJECT_0 || !GetExitCodeProcess(proc, &code) || code < 0xC0000000) return false;
+    if (!GetProcessTimes(proc, &made, &ended, &k, &u)) return false;
+    auto ticks = [](const FILETIME& t) { return (static_cast<long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    return ticks(ended) - ticks(since) < 60ll * 10'000'000;
+}
+
+// The sign-in entry follows the setting, so turning the setting off leaves nothing behind.
+void SyncSignInEntry(bool on) {
+    constexpr wchar_t kRun[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    if (!on) { RegDeleteKeyValueW(HKEY_CURRENT_USER, kRun, L"Overtone"); return; }
+    const std::wstring me = L"\"" + (ExeDir() / L"overtone-helper.exe").wstring() + L"\"";
+    RegSetKeyValueW(HKEY_CURRENT_USER, kRun, L"Overtone", REG_SZ, me.c_str(), static_cast<DWORD>((me.size() + 1) * sizeof(wchar_t)));
+}
+
+int RunHelper(const fs::path& data) {
+    HANDLE one = CreateMutexW(nullptr, FALSE, ot::kHelperMutex);
+    if (!one || GetLastError() == ERROR_ALREADY_EXISTS) return 0;
+    HANDLE stop = CreateEventW(nullptr, FALSE, FALSE, ot::kHelperStop);
+    SyncSignInEntry(AutoStart(data));
+    if (!stop || !AutoStart(data)) return 0;
+    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, OnForeground, 0, 0, WINEVENT_OUTOFCONTEXT);
+    g_front = FindAppleMusic();  // it may be open already
+    DWORD seen = 0;  // handled once: turning Overtone off by hand stays off until Apple Music is opened again
+    HANDLE proc = nullptr;
+    FILETIME since{};
+    for (;;) {
+        if (const DWORD pid = g_front; pid && pid != seen && IsAppleMusic(pid)) {
+            seen = pid;
+            if (!CoreLoaded(pid)) {
+                // If Apple Music crashed right after the last attach, let this launch run without Overtone, so a bad
+                // build or an Apple Music update can't lock the user out.
+                const bool skip = proc && CrashedEarly(proc, since);
+                if (proc) CloseHandle(proc);
+                proc = nullptr;
+                if (!skip) {
+                    proc = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                    GetSystemTimeAsFileTime(&since);
+                    CmdAttach(data);
+                }
+            }
+        }
+        if (MsgWaitForMultipleObjects(1, &stop, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0) break;
+        for (MSG m; PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&m);
+    }
+    SyncSignInEntry(AutoStart(data));
+    return 0;
+}
+#else
+// Keeps the helper's own copy of Overtone current (so it doesn't depend on where the download was unpacked), and
+// starts it when the setting is on.
+void InstallHelper(const fs::path& data) {
+    const wchar_t* names[] = {L"overtone-helper.exe", L"overtone_core.dll"};
+    const fs::path to = data / L"helper";
+    std::error_code ec;
+    auto running = [] {
+        HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, ot::kHelperMutex);
+        if (m) CloseHandle(m);
+        return m != nullptr;
+    };
+    bool stale = false;
+    for (auto n : names) {
+        if (!fs::exists(ExeDir() / n, ec)) return;
+        stale |= !fs::exists(to / n, ec) || fs::file_size(to / n, ec) != fs::file_size(ExeDir() / n, ec) ||
+                 fs::last_write_time(to / n, ec) != fs::last_write_time(ExeDir() / n, ec);
+    }
+    if (stale) {
+        ot::StopHelper();
+        for (int i = 0; i < 30 && running(); ++i) Sleep(100);
+        fs::create_directories(to, ec);
+        for (auto n : names) fs::copy_file(ExeDir() / n, to / n, fs::copy_options::overwrite_existing, ec);
+    }
+    if (AutoStart(data) && !running()) ot::StartHelper(data.wstring());
+}
+#endif
+
 // Developer commands (restart, dump, self test, ...) live in a private file that is not published.
-#if !defined(OT_PUBLIC) && __has_include("../../devtools/commands.inc")
+#if !defined(OT_PUBLIC) && !defined(OT_HELPER) && __has_include("../../devtools/commands.inc")
 #include "../../devtools/commands.inc"
 #define OT_DEV_COMMANDS 1
 #endif
@@ -322,7 +427,12 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     const fs::path data = DataDir();
     if (data.empty()) { wprintf(L"Cannot find the Documents folder.\n"); return 1; }
+#ifdef OT_HELPER
+    (void)argc, (void)argv;
+    return RunHelper(data);
+#else
     EnsureDataDir(data);
+    InstallHelper(data);  // before attaching, or an older helper would load its older core first
 
     const std::wstring cmd = argc > 1 ? argv[1] : L"attach";
     int rc = 0;
@@ -340,4 +450,5 @@ int wmain(int argc, wchar_t** argv) {
     }
     CoUninitialize();
     return rc;
+#endif
 }

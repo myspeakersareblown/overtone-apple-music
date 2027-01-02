@@ -12,6 +12,7 @@
 // and is cleared (ClearProperty) when the element leaves the tree, on theme change, restore and detach.
 #include <windows.h>
 #include <ocidl.h>
+#include <weakreference.h>
 #include <xamlOM.h>
 
 #include <algorithm>
@@ -332,21 +333,43 @@ void RecordApplied(InstanceHandle h, unsigned index) {
     else obj->Release();
 }
 
-// Clears our values from one element. h is the tree's handle when the element is still on screen; use it
-// as is (asking Windows for another handle re-registers the element and invalidates the tree's one).
-// h == 0 means the element left the tree: then the object we hold is the only way back to it.
+// Clears our values from one element that is still on screen. Use the tree's handle as is: asking Windows for
+// another one re-registers the element and invalidates the tree's.
 void ClearApplied(InstanceHandle h, Applied& a) {
-    InstanceHandle cur = h;
-    if (!cur && a.obj && !a.props.empty()) {
-        InstanceHandle fresh = 0;
-        if (SUCCEEDED(g_diag->GetHandleFromIInspectable(a.obj, &fresh)) && fresh) cur = fresh;
-        else if (SUCCEEDED(g_diag->RegisterInstance(a.obj, &fresh)) && fresh) cur = fresh;
-    }
-    if (cur)
-        for (unsigned idx : a.props) g_svc->ClearProperty(cur, idx);
+    for (unsigned idx : a.props) g_svc->ClearProperty(h, idx);
     if (a.obj) a.obj->Release();
     a.obj = nullptr;
     a.props.clear();
+}
+
+// Clears our values from elements that left the tree, but only from those Apple Music itself still keeps (it may
+// show them again). First let go of all of them: our references alone would keep parts of a deleted list row
+// alive, and those still point at the row, so changing them crashes (searching in a playlist deletes hundreds).
+void ClearRemoved(std::vector<Applied>& removed) {
+    std::vector<IWeakReference*> weak(removed.size());
+    for (size_t i = 0; i < removed.size(); ++i) {
+        IWeakReferenceSource* src = nullptr;
+        if (removed[i].obj && !removed[i].props.empty() && SUCCEEDED(removed[i].obj->QueryInterface(IID_PPV_ARGS(&src)))) {
+            src->GetWeakReference(&weak[i]);
+            src->Release();
+        }
+    }
+    for (auto& a : removed) {
+        if (a.obj) a.obj->Release();
+        a.obj = nullptr;
+    }
+    for (size_t i = 0; i < removed.size(); ++i) {
+        if (!weak[i]) continue;
+        IInspectable* obj = nullptr;
+        weak[i]->Resolve(__uuidof(IInspectable), &obj);
+        weak[i]->Release();
+        if (!obj) continue;  // gone with its row
+        InstanceHandle h = 0;
+        if (!ot::ui::LostItsRow(obj) && ((SUCCEEDED(g_diag->GetHandleFromIInspectable(obj, &h)) && h) ||
+                                         (SUCCEEDED(g_diag->RegisterInstance(obj, &h)) && h)))
+            for (unsigned idx : removed[i].props) g_svc->ClearProperty(h, idx);
+        obj->Release();
+    }
 }
 
 void SetOne(InstanceHandle h, const std::wstring& elemType, const ot::Decl& d) {
@@ -420,7 +443,7 @@ void FlushPending(DWORD tid) {
         it->second = ThreadQueue{};
         theme = g_theme;
     }
-    for (auto& a : q.clear) ClearApplied(0, a);
+    ClearRemoved(q.clear);
     for (InstanceHandle h : q.removed) ot::ui::OnElementRemoved(h);
     if (!g_attached || g_paused) return;
 
@@ -982,6 +1005,13 @@ void SetIniValue(const std::wstring& key, const std::wstring& value) {
 // The watcher sees overtone.ini change and reloads once; no explicit signal (that reloaded twice).
 void SetActiveTheme(const std::wstring& name) { SetIniValue(L"theme", name); }
 void RequestDetach() { SetEvent(g_evtDetach); }
+bool AutoStart() { return ReadIni(L"auto-start", L"0") == L"1"; }
+void SetAutoStart(bool on) {  // the helper adds or removes its own sign-in entry when it starts or stops
+    SetIniValue(L"auto-start", on ? L"1" : L"0");
+    if (on) StartHelper(g_dataDir);
+    else StopHelper();
+    Write(L"start with Apple Music %s", on ? L"on" : L"off");
+}
 bool Preview() { return g_preview; }
 void SetPreview(bool on) {  // not persisted: a screenshot mode, off again next run
     if (g_preview.exchange(on) == on) return;

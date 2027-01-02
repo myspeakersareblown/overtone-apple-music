@@ -20,6 +20,8 @@ void SetActiveTheme(const std::wstring& name);  // writes overtone.ini and reloa
 void SetIniValue(const std::wstring& key, const std::wstring& value);  // other overtone.ini settings
 void RequestDetach();                           // same as `overtone detach`
 bool Preview();                                 // preview mode: account name and picture hidden
+bool AutoStart();                               // load Overtone whenever Apple Music opens
+void SetAutoStart(bool on);
 void SetPreview(bool on);                        // for clean screenshots; not saved
 
 }  // namespace ot::core
@@ -35,6 +37,7 @@ bool MakeFunctionValue(const std::wstring& expr, InstanceHandle& out, IInspectab
 // Tree notifications. OnElement returns true when the element matters to the UI layer.
 bool OnElement(InstanceHandle h, const std::wstring& type, const std::wstring& name);
 void OnElementRemoved(InstanceHandle h);
+bool LostItsRow(IInspectable* element);  // a list row's inner part whose row is gone: must not be touched
 
 // Window-level parts of a theme (backdrop) and Overtone's own UI (the Themes button).
 void ApplyTheme(const Theme& theme);

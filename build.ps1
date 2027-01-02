@@ -4,28 +4,32 @@
 #   .\build.ps1 -Clean     wipe build\ first
 #   .\build.ps1 -Run       build, then attach to Apple Music
 #   .\build.ps1 -Package   build, then zip a release into dist\
+#   .\build.ps1 -Arch arm64   the same for Windows on ARM (into build\Release-arm64)
 #
 # The WinUI 3 C++/WinRT projection is generated from the installed Apple Music's own metadata
 # (its Microsoft.*.winmd files), so the core always matches the WinUI version the app ships.
-param([switch]$Debug, [switch]$Clean, [switch]$Run, [switch]$Package, [string]$Version = '0.1.0')
+param([switch]$Debug, [switch]$Clean, [switch]$Run, [switch]$Package, [string]$Version = '0.1.0',
+      [ValidateSet('x64', 'arm64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $root = $PSScriptRoot
 $config = if ($Debug) { 'Debug' } else { 'Release' }
-$out = Join-Path $root "build\$config"
+$suffix = if ($Arch -eq 'x64') { '' } else { "-$Arch" }
+$out = Join-Path $root "build\$config$suffix"
 $obj = Join-Path $out 'obj'
 if ($Clean -and (Test-Path "$root\build")) { Remove-Item "$root\build" -Recurse -Force }
 New-Item -ItemType Directory -Force "$obj\core", "$obj\cli", "$out\themes" | Out-Null
 
 # --- MSVC environment (cached, so repeat builds skip vcvars) ---
-$envCache = Join-Path $root 'build\.vcenv'
+$envCache = Join-Path $root "build\.vcenv$suffix"
 if (-not (Test-Path $envCache)) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if (-not $vs) { throw 'Visual Studio with the C++ x64 tools was not found.' }
+    $component, $vcvars = if ($Arch -eq 'x64') { 'x86.x64', 'vcvars64.bat' } else { 'ARM64', 'vcvarsamd64_arm64.bat' }
+    $vs = & $vswhere -latest -products * -requires "Microsoft.VisualStudio.Component.VC.Tools.$component" -property installationPath
+    if (-not $vs) { throw "Visual Studio with the C++ $Arch tools was not found." }
     $env:PATH = "$(Split-Path $vswhere);$env:PATH"   # vcvars calls vswhere by name
-    $vars = cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul 2>&1 && set"
-    if (-not ($vars -match '^INCLUDE=')) { throw 'vcvars64.bat did not produce an MSVC environment.' }
+    $vars = cmd /c "`"$vs\VC\Auxiliary\Build\$vcvars`" >nul 2>&1 && set"
+    if (-not ($vars -match '^INCLUDE=')) { throw "$vcvars did not produce an MSVC environment." }
     $vars | Set-Content $envCache -Encoding utf8
 }
 Get-Content $envCache | ForEach-Object { if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] } }
@@ -90,6 +94,10 @@ Invoke-Tool 'overtone_core.dll' link.exe (@('/nologo', '/DLL', "/DEF:$root\src\c
 
 Invoke-Tool 'overtone.exe' cl.exe ($common + @("/Fo$obj\cli\", "/Fd$obj\cli\", "$root\src\cli\main.cpp",
     "/Fe$out\overtone.exe", '/link', '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF') + $libs)
+# The same source as a windowless program: "Start with Apple Music".
+New-Item -ItemType Directory -Force "$obj\helper" | Out-Null
+Invoke-Tool 'overtone-helper.exe' cl.exe ($common + @('/DOT_HELPER', "/Fo$obj\helper\", "/Fd$obj\helper\", "$root\src\cli\main.cpp",
+    "/Fe$out\overtone-helper.exe", '/link', '/SUBSYSTEM:WINDOWS', '/ENTRY:wmainCRTStartup', '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF') + $libs)
 
 Remove-Item "$out\themes\*.css" -Force -ErrorAction SilentlyContinue  # drop themes deleted from source
 Copy-Item "$root\themes\*.css" "$out\themes\" -Force
@@ -101,9 +109,9 @@ if ($Package) {
     New-Item -ItemType Directory -Force "$public\obj" | Out-Null
     Invoke-Tool 'overtone.exe (public)' cl.exe ($common + @('/DOT_PUBLIC', "/Fo$public\obj\", "/Fd$public\obj\", "$root\src\cli\main.cpp",
         "/Fe$public\overtone.exe", '/link', '/DEBUG', '/PDBALTPATH:%_PDB%', '/OPT:REF', '/OPT:ICF') + $libs)
-    $zip = Join-Path $root "dist\overtone-apple-music-v$Version-win-x64.zip"
+    $zip = Join-Path $root "dist\overtone-apple-music-v$Version-win-$Arch.zip"
     New-Item -ItemType Directory -Force (Split-Path $zip) | Out-Null
-    Compress-Archive -Force -DestinationPath $zip -Path "$public\overtone.exe", "$out\overtone_core.dll", "$out\themes", "$root\README.md", "$root\LICENSE"
+    Compress-Archive -Force -DestinationPath $zip -Path "$public\overtone.exe", "$out\overtone-helper.exe", "$out\overtone_core.dll", "$out\themes", "$root\README.md", "$root\LICENSE"
     Write-Host "Packaged $zip" -ForegroundColor Green
 }
 if ($Run) { & "$out\overtone.exe" }
